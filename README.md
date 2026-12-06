@@ -9,7 +9,10 @@ Clean, simple, and built to run well on older and low-end laptops.
 - Boots from USB (Ventoy works) on BIOS and UEFI, and fits on a CD-R
 
 ## Download
-See the Releases page.
+See the [Releases page](https://github.com/Wolf-G88/Zig-OS/releases). Each ISO has a `.sha256` file to check the download.
+
+## Building from source
+See [docs/BUILDING.md](docs/BUILDING.md). Release steps: [docs/RELEASING.md](docs/RELEASING.md).
 
 ## License
-Code is GPL-3.0. The Zig OS name, logo and artwork belong to Wolf. See NOTICE.
+Code is GPL-3.0. The Zig OS name, logo and artwork belong to Wolf. See [NOTICE](NOTICE) and [THIRD-PARTY.md](THIRD-PARTY.md).

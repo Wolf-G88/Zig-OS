@@ -1,0 +1,45 @@
+# When a release is published, make sure every .iso on it has a matching
+# .iso.sha256 file (sha256sum format), so people and the Zig OS update
+# checker can verify the download. Nothing is built here: the ISO is built
+# and tested outside GitHub and uploaded to the release by hand.
+name: Release checksums
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to check (for example v2026.12.06)"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  sha256:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+    steps:
+      - name: Add missing .sha256 files
+        run: |
+          set -euo pipefail
+          assets=$(gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json assets -q '.assets[].name')
+          found=0
+          for iso in $(printf '%s\n' "$assets" | grep '\.iso$' || true); do
+            found=1
+            if printf '%s\n' "$assets" | grep -qx "$iso.sha256"; then
+              echo "Checking $iso against its .sha256"
+              gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p "$iso" -p "$iso.sha256"
+              sha256sum -c "$iso.sha256"
+            else
+              echo "Making $iso.sha256"
+              gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p "$iso"
+              sha256sum "$iso" > "$iso.sha256"
+              gh release upload "$TAG" -R "$GITHUB_REPOSITORY" "$iso.sha256"
+            fi
+            rm -f "$iso" "$iso.sha256"
+          done
+          [ "$found" = 1 ] || echo "::warning::No .iso file on release $TAG"

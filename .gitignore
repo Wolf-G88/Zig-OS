@@ -1,0 +1,15 @@
+# Zig build output
+zig-out/
+.zig-cache/
+zig-cache/
+# build output and downloads
+/out/
+/build-work/
+/dl/
+*.iso
+*.iso.sha256
+*.sqfs
+*.img
+*.o
+# generated raw art (made from art/*.png by the build)
+*.bgra
