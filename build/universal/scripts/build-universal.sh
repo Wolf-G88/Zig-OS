@@ -117,7 +117,14 @@ echo "$BUILD_ID" > "$I/zigos/build-id"
 # GTK: Noto Sans UI font; minimize/maximize/close buttons on app title bars
 G=$R/etc/gtk-3.0/settings.ini
 grep -q gtk-font-name "$G" || echo "gtk-font-name = Noto Sans 10" >> "$G"
-grep -q gtk-decoration-layout "$G" || echo "gtk-decoration-layout = menu:minimize,maximize,close" >> "$G"
+grep -q gtk-decoration-layout "$G" || echo "gtk-decoration-layout = menu:minimize,close" >> "$G"
+# Wolf: Minimize + Close only (double-click the title bar to maximize)
+sed -i "s/^gtk-decoration-layout.*/gtk-decoration-layout = menu:minimize,close/" "$G"
+# GTK apps on Wayland take the title-bar buttons from the desktop portal (gsettings
+# org.gnome.desktop.wm.preferences button-layout, default 'appmenu:close'), not settings.ini
+SC=$US/share/glib-2.0/schemas
+printf "[org.gnome.desktop.wm.preferences]\nbutton-layout='appmenu:minimize,close'\n" > "$SC/90_zigos.gschema.override"
+glib-compile-schemas "$SC"
 # font cache for the new font set (else every app rescans the fonts on first start)
 FC=$B/fcroot; rm -rf "$FC"; mkdir -p "$FC"; ln -s "$R/etc" "$FC/etc"; ln -s "$US" "$FC/usr"; ln -s "$R/var" "$FC/var"
 rm -rf "$R/var/cache/fontconfig"/*; fc-cache -f -y "$FC" >/dev/null 2>&1 || echo "fc-cache failed"; rm -rf "$FC"
