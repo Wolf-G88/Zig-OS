@@ -787,10 +787,11 @@ fn setTab(i: usize) void {
 
 fn onTab(_: ?*c.GtkButton, data: ?*anyopaque) callconv(.c) void {
     const i: usize = @intFromPtr(data) - 1;
-    if (catalog == null) return;
+    // Installed and Updates work before the Flathub list has loaded (or with no internet);
+    // Discover shows the loading / "can't reach Flathub" page until then.
     setTab(i);
     switch (i) {
-        0 => showPage("discover"),
+        0 => showPage(if (catalog == null) "status" else "discover"),
         1 => {
             buildInstalled();
             showPage("installed");
@@ -798,7 +799,7 @@ fn onTab(_: ?*c.GtkButton, data: ?*anyopaque) callconv(.c) void {
         else => {
             buildUpdates();
             showPage("updates");
-            if (!updates_checked) enqueue(.{ .kind = .check_updates });
+            if (!updates_checked and catalog != null) enqueue(.{ .kind = .check_updates });
         },
     }
 }
@@ -1172,7 +1173,7 @@ fn buildUpdates() void {
     var it = updates.keyIterator();
     while (it.next()) |_| n += 1;
     const all_busy = busy.get("");
-    const title = if (!updates_checked) fmtZ("Checking for updates…", .{}) else if (n + other_updates == 0) fmtZ("Everything is up to date", .{}) else if (n == 0) fmtZ("System parts can be updated", .{}) else fmtZ("{d} app{s} can be updated", .{ n, if (n == 1) "" else "s" });
+    const title = if (!updates_checked and catalog == null) fmtZ("Updates show here once the App Store is online", .{}) else if (!updates_checked) fmtZ("Checking for updates…", .{}) else if (n + other_updates == 0) fmtZ("Everything is up to date", .{}) else if (n == 0) fmtZ("System parts can be updated", .{}) else fmtZ("{d} app{s} can be updated", .{ n, if (n == 1) "" else "s" });
     defer alloc.free(title);
     const tl = label(title, "section");
     c.gtk_box_pack_start(B(head), tl, 1, 1, 0);

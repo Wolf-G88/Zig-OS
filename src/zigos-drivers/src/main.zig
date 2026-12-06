@@ -26,8 +26,10 @@ fn out(comptime fmt: []const u8, args: anytype) void {
 fn readSmall(path: []const u8, buf: []u8) []const u8 {
     const f = std.fs.openFileAbsolute(path, .{}) catch return "";
     defer f.close();
-    const n = f.readAll(buf) catch return "";
-    return std.mem.trim(u8, buf[0..n], " \n\t");
+    // Raw read: sysfs can answer EINVAL/ENODATA, which std.posix.read treats as unreachable.
+    const rc = std.os.linux.read(f.handle, buf.ptr, buf.len);
+    if (std.os.linux.E.init(rc) != .SUCCESS) return "";
+    return std.mem.trim(u8, buf[0..rc], " \n\t");
 }
 
 fn exists(path: []const u8) bool {

@@ -20,6 +20,7 @@ const alloc = std.heap.c_allocator;
 pub const font = struct {
     pub var small: gfx.Font = undefined;
     pub var big: gfx.Font = undefined;
+    pub var tiny: gfx.Font = undefined; // 8x16, desktop labels at "Small icons"
 };
 
 // ------------------------------------------------------------------ colors / layout
@@ -351,8 +352,10 @@ fn drawBluetooth(cv: *gfx.Canvas, cx: f32, cy: f32, on: bool) void {
 pub fn readSys(path: []const u8, buf: []u8) []const u8 {
     const f = std.fs.openFileAbsolute(path, .{}) catch return "";
     defer f.close();
-    const n = f.read(buf) catch return "";
-    return std.mem.trim(u8, buf[0..n], " \n");
+    // Raw read: sysfs can answer EINVAL/ENODATA, which std.posix.read treats as unreachable.
+    const rc = std.os.linux.read(f.handle, buf.ptr, buf.len);
+    if (std.os.linux.E.init(rc) != .SUCCESS) return "";
+    return std.mem.trim(u8, buf[0..rc], " \n");
 }
 
 fn wifiUp() bool {
@@ -1449,8 +1452,15 @@ fn newOutput(_: [*c]c.struct_wl_listener, data: ?*anyopaque) callconv(.c) void {
     var st: c.struct_wlr_output_state = undefined;
     c.wlr_output_state_init(&st);
     c.wlr_output_state_set_enabled(&st, true);
-    if (c.wlr_output_preferred_mode(wo)) |m| c.wlr_output_state_set_mode(&st, m);
-    _ = c.wlr_output_commit_state(wo, &st);
+    // The first screen may have a saved resolution (Settings > Display).
+    var rb: [32]u8 = undefined;
+    const want = if (S.outputs[0] == null) savedResolution(&rb) else "";
+    if (findMode(wo, want)) |m| c.wlr_output_state_set_mode(&st, m) else if (c.wlr_output_preferred_mode(wo)) |m| c.wlr_output_state_set_mode(&st, m);
+    if (!c.wlr_output_commit_state(wo, &st)) {
+        // saved mode refused: fall back to the screen's own preferred mode
+        if (c.wlr_output_preferred_mode(wo)) |m| c.wlr_output_state_set_mode(&st, m);
+        _ = c.wlr_output_commit_state(wo, &st);
+    }
     c.wlr_output_state_finish(&st);
 
     const out = alloc.create(Output) catch return;
@@ -1467,10 +1477,96 @@ fn newOutput(_: [*c]c.struct_wl_listener, data: ?*anyopaque) callconv(.c) void {
     c.wlr_scene_output_layout_add_output(S.scene_layout, lo, so);
 
     // The first (built-in) screen decides the desktop size.
-    if (wo.width > 0) {
+    if (wo.width > 0 and S.outputs[0] == wo) {
         S.screen_w = wo.width;
         S.screen_h = wo.height;
+        writeModes(wo);
     }
+    layoutUi();
+}
+
+// ------------------------------------------------------------------ resolution (Settings > Display)
+
+fn savedResolution(buf: []u8) []const u8 {
+    var pb: [256]u8 = undefined;
+    const home = std.posix.getenv("HOME") orelse "/root";
+    const path = std.fmt.bufPrint(&pb, "{s}/.config/zigos/desktop.conf", .{home}) catch return "";
+    var tb: [4096]u8 = undefined;
+    const f = std.fs.openFileAbsolute(path, .{}) catch return "";
+    defer f.close();
+    const n = f.readAll(&tb) catch return "";
+    var it = std.mem.splitScalar(u8, tb[0..n], '\n');
+    while (it.next()) |l| {
+        if (std.mem.startsWith(u8, l, "resolution=")) {
+            const v = std.mem.trim(u8, l[11..], " \r\t");
+            const k = @min(v.len, buf.len);
+            @memcpy(buf[0..k], v[0..k]);
+            return buf[0..k];
+        }
+    }
+    return "";
+}
+
+/// "1366x768" -> the matching mode with the highest refresh rate; "" or "auto" -> null.
+fn findMode(wo: *c.struct_wlr_output, spec: []const u8) ?*c.struct_wlr_output_mode {
+    const x = std.mem.indexOfScalar(u8, spec, 'x') orelse return null;
+    const w = std.fmt.parseInt(i32, spec[0..x], 10) catch return null;
+    const h = std.fmt.parseInt(i32, spec[x + 1 ..], 10) catch return null;
+    var best: ?*c.struct_wlr_output_mode = null;
+    var link: *c.struct_wl_list = wo.modes.next;
+    while (link != &wo.modes) : (link = link.next) {
+        const md: *c.struct_wlr_output_mode = @fieldParentPtr("link", link);
+        if (md.width == w and md.height == h and (best == null or md.refresh > best.?.refresh)) best = md;
+    }
+    return best;
+}
+
+/// /run/zigos/display-modes: "current WxH", "preferred WxH", then one "WxH" per line (biggest first).
+fn writeModes(wo: *c.struct_wlr_output) void {
+    var out: [8192]u8 = undefined;
+    var n: usize = 0;
+    const pm = c.wlr_output_preferred_mode(wo);
+    const head = std.fmt.bufPrint(out[n..], "current {d}x{d}\npreferred {d}x{d}\n", .{
+        wo.width, wo.height, if (pm) |p| p.*.width else wo.width, if (pm) |p| p.*.height else wo.height,
+    }) catch return;
+    n += head.len;
+    var seen: [64][2]i32 = undefined;
+    var ns: usize = 0;
+    var link: *c.struct_wl_list = wo.modes.next;
+    while (link != &wo.modes and ns < seen.len) : (link = link.next) {
+        const md: *c.struct_wlr_output_mode = @fieldParentPtr("link", link);
+        var dup = false;
+        for (seen[0..ns]) |sv| if (sv[0] == md.width and sv[1] == md.height) {
+            dup = true;
+        };
+        if (dup) continue;
+        seen[ns] = .{ md.width, md.height };
+        ns += 1;
+        const l = std.fmt.bufPrint(out[n..], "{d}x{d}\n", .{ md.width, md.height }) catch break;
+        n += l.len;
+    }
+    std.fs.cwd().makePath("/run/zigos") catch {};
+    const f = std.fs.createFileAbsolute("/run/zigos/display-modes", .{}) catch return;
+    defer f.close();
+    f.writeAll(out[0..n]) catch {};
+}
+
+/// Settings asked for a new resolution (saved in desktop.conf as resolution=WxH or auto).
+pub fn applyResolution() void {
+    const wo = S.outputs[0] orelse return;
+    var rb: [32]u8 = undefined;
+    const spec = savedResolution(&rb);
+    const md = findMode(wo, spec) orelse c.wlr_output_preferred_mode(wo) orelse return;
+    var st: c.struct_wlr_output_state = undefined;
+    c.wlr_output_state_init(&st);
+    c.wlr_output_state_set_mode(&st, md);
+    const ok = c.wlr_output_commit_state(wo, &st);
+    c.wlr_output_state_finish(&st);
+    if (!ok) return;
+    S.screen_w = wo.width;
+    S.screen_h = wo.height;
+    writeModes(wo);
+    refitWindows();
     layoutUi();
 }
 
@@ -2096,6 +2192,7 @@ pub fn main() !void {
     c.wlr_log_init(c.WLR_ERROR, null);
     font.small = gfx.Font.load(@embedFile("font20.psf"));
     font.big = gfx.Font.load(@embedFile("font28.psf"));
+    font.tiny = gfx.Font.load(@embedFile("font16.psf"));
 
     S.display = c.wl_display_create() orelse return error.NoDisplay;
     desktop.init();
@@ -2193,4 +2290,22 @@ pub fn anyFullscreen() bool {
         if (v.mapped and v.fullscreen and !v.minimized) return true;
     };
     return false;
+}
+
+/// After a resolution change: maximized/fullscreen windows take the new size, others stay on screen.
+fn refitWindows() void {
+    for (S.views) |slot| if (slot) |v| {
+        if (!v.toplevel.base.*.initialized) continue;
+        if (v.maximized or v.fullscreen) {
+            _ = c.wlr_xdg_toplevel_set_size(v.toplevel, S.screen_w, S.screen_h);
+            continue;
+        }
+        var geo: c.struct_wlr_box = undefined;
+        c.wlr_xdg_surface_get_geometry(v.toplevel.base, &geo);
+        if (geo.width > S.screen_w - 20 or geo.height > S.screen_h - 40)
+            _ = c.wlr_xdg_toplevel_set_size(v.toplevel, @min(geo.width, S.screen_w - 20), @min(geo.height, S.screen_h - 40));
+        v.x = std.math.clamp(v.x, 0, @max(0, S.screen_w - @min(geo.width, S.screen_w)));
+        v.y = std.math.clamp(v.y, 0, @max(0, S.screen_h - @min(geo.height, S.screen_h)));
+        c.wlr_scene_node_set_position(&v.tree.node, v.x, v.y);
+    };
 }
