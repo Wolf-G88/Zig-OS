@@ -435,31 +435,43 @@ pub fn main(args: []const [*:0]const u8) u8 {
     rc = linux.mount(p1, espdir, "vfat", 0, @intFromPtr("umask=0077"));
     if (!sys.ok(rc)) return failed("cannot mount the EFI partition");
     sys.mkdirs(espdir ++ "/EFI/ZIGOS", 0o755);
-    sys.mkdirs(espdir ++ "/EFI/BOOT", 0o755);
-    if (!copyFile(sys.z(&kb, o.kernel), espdir ++ "/EFI/ZIGOS/ZIGOS.EFI") or
-        !copyFile(sys.z(&kb, o.kernel), espdir ++ "/EFI/BOOT/BOOTX64.EFI"))
-    {
+    if (!copyFile(sys.z(&kb, o.kernel), espdir ++ "/EFI/ZIGOS/ZIGOS.EFI")) {
         _ = linux.umount2(espdir, 0);
         return failed("copying the kernel to the EFI partition failed");
     }
-    if (bios.available()) {
-        sys.out(if (bios.install(espdir)) "  old-style BIOS start: extlinux installed\n" else "  could not set up old-style BIOS start (UEFI start still works)\n");
-    }
-    _ = linux.umount2(espdir, 0);
-    sys.out("  kernel: EFI/ZIGOS/ZIGOS.EFI (+ fallback EFI/BOOT/BOOTX64.EFI)\n");
 
+    // Boot entry first: the EFI/BOOT fallback loader is only needed when the firmware would
+    // not take our "Zig OS" entry (or this PC did not start in UEFI mode). Some firmware lists
+    // a fallback loader as an extra item ("Linpus Lite" on Acer), so we skip it when we can.
     var pu: [40]u8 = undefined;
     const partuuid = gpt.fmtGuid(layout.root.guid, &pu);
     var optb: [160]u8 = undefined;
     const options_k = std.fmt.bufPrint(&optb, "root=PARTUUID={s} rootfstype=ext4 rootwait rw", .{partuuid}) catch "";
-    // universal: systemd-boot reads its own entry; it gets no options
+    // universal: shim -> GRUB reads its own config; it gets no options
     const options = if (bios.available()) "" else options_k;
+    var entry: ?u16 = null;
     if (has_efi and efi.mountVars()) {
         efi.removeStale(old_guids[0..nold], &log);
-        if (efi.addEntry(1, layout.esp, loader_path, options)) |num| {
+        entry = efi.addEntry(1, layout.esp, loader_path, options);
+        if (entry) |num| {
+            efi.removeOthersOnEsp(layout.esp.guid, num, &log);
             sys.print("  UEFI boot entry Boot{X:0>4} \"Zig OS\" added, first in boot order\n", .{num});
         } else sys.out("  could not add a UEFI boot entry; the fallback loader will be used\n");
     }
+    const fallback = entry == null;
+    if (fallback) {
+        sys.mkdirs(espdir ++ "/EFI/BOOT", 0o755);
+        if (!copyFile(sys.z(&kb, o.kernel), espdir ++ "/EFI/BOOT/BOOTX64.EFI")) {
+            _ = linux.umount2(espdir, 0);
+            return failed("copying the kernel to the EFI partition failed");
+        }
+    }
+    if (bios.available()) {
+        sys.out(if (bios.install(espdir, fallback)) "  old-style BIOS start: extlinux installed\n" else "  could not set up old-style BIOS start (UEFI start still works)\n");
+    }
+    linux.sync();
+    _ = linux.umount2(espdir, 0);
+    sys.out(if (fallback) "  loader: EFI/ZIGOS/ZIGOS.EFI (+ fallback EFI/BOOT/BOOTX64.EFI)\n" else "  loader: EFI/ZIGOS/ZIGOS.EFI\n");
 
     linux.sync();
     sys.out("\n\x1b[1;32mZig OS is installed.\x1b[0m Remove the USB stick and type: reboot\n");

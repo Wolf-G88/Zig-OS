@@ -30,7 +30,10 @@ pub fn bootCode(buf: *[440]u8) ?[]const u8 {
 }
 
 /// Copy kernel + initramfs to ESP/zigos and (re)install extlinux. `espdir` is mounted.
-pub fn install(comptime espdir: []const u8) bool {
+/// `fallback`: also set up EFI/BOOT/BOOTX64.EFI (only when no "Zig OS" boot entry could be
+/// written). Acer/Insyde firmware lists a fallback loader as "Linpus Lite" and GRUB files in
+/// EFI/ubuntu as "ubuntu", so without the need we leave only EFI/ZIGOS with loaders in it.
+pub fn install(comptime espdir: []const u8, fallback: bool) bool {
     if (!available()) return false;
     sys.mkdirs(espdir ++ "/zigos", 0o755);
     sys.mkdirs(espdir ++ "/syslinux", 0o755);
@@ -39,15 +42,29 @@ pub fn install(comptime espdir: []const u8) bool {
     const fd = sys.open(espdir ++ "/syslinux/syslinux.cfg", .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true }, 0o644) orelse return false;
     sys.writeAll(fd, cfg);
     _ = std.os.linux.close(fd);
-    // UEFI: GRUB next to each shim copy, config where Ubuntu's signed GRUB looks for it
+    // UEFI: GRUB next to each shim copy. Ubuntu's signed GRUB has its config path built in
+    // (/EFI/ubuntu/grub.cfg), so that folder keeps grub.cfg only, no loader programs.
     const gcfg = "search --no-floppy --set=root --file /zigos/vmlinuz\nset timeout=0\nmenuentry \"Zig OS\" {\n  linux /zigos/vmlinuz " ++ cmdline ++ "\n  initrd /zigos/initrd.zst\n}\n";
-    inline for (.{ "/EFI/BOOT", "/EFI/ZIGOS", "/EFI/ubuntu" }) |d| {
-        sys.mkdirs(espdir ++ d, 0o755);
-        if (!inst.copyFile(grub_efi, espdir ++ d ++ "/grubx64.efi")) return false;
-        _ = inst.copyFile(mm_efi, espdir ++ d ++ "/mmx64.efi");
-        if (!writeText(espdir ++ d ++ "/grub.cfg", gcfg)) return false;
+    sys.mkdirs(espdir ++ "/EFI/ZIGOS", 0o755);
+    if (!inst.copyFile(grub_efi, espdir ++ "/EFI/ZIGOS/grubx64.efi")) return false;
+    _ = inst.copyFile(mm_efi, espdir ++ "/EFI/ZIGOS/mmx64.efi");
+    if (!writeText(espdir ++ "/EFI/ZIGOS/grub.cfg", gcfg)) return false;
+    sys.mkdirs(espdir ++ "/EFI/ubuntu", 0o755);
+    inline for (.{ "grubx64.efi", "mmx64.efi", "shimx64.efi", "fbx64.efi", "BOOTX64.CSV" }) |f| _ = std.os.linux.unlink(espdir ++ "/EFI/ubuntu/" ++ f);
+    if (!writeText(espdir ++ "/EFI/ubuntu/grub.cfg", gcfg)) return false;
+    if (fallback) {
+        sys.mkdirs(espdir ++ "/EFI/BOOT", 0o755);
+        if (!inst.copyFile(grub_efi, espdir ++ "/EFI/BOOT/grubx64.efi")) return false;
+        _ = inst.copyFile(mm_efi, espdir ++ "/EFI/BOOT/mmx64.efi");
+        if (!writeText(espdir ++ "/EFI/BOOT/grub.cfg", gcfg)) return false;
     }
     return sys.run(&.{ "/usr/bin/extlinux", "--install", espdir ++ "/syslinux" }, true) == 0;
+}
+
+/// Delete the EFI/BOOT fallback loader (ours: shim or kernel, GRUB, MokManager).
+pub fn removeFallback(comptime espdir: []const u8) void {
+    inline for (.{ "BOOTX64.EFI", "BOOTX64.NEW", "grubx64.efi", "mmx64.efi", "fbx64.efi", "grub.cfg" }) |f| _ = std.os.linux.unlink(espdir ++ "/EFI/BOOT/" ++ f);
+    _ = std.os.linux.rmdir(espdir ++ "/EFI/BOOT");
 }
 
 fn writeText(comptime path: [:0]const u8, text: []const u8) bool {

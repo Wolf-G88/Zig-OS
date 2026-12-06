@@ -55,6 +55,10 @@ done
 (cd "$Z/zcamera" && zig build --release=safe)
 cp "$Z/zcamera/zig-out/bin/zcamera" "$US/bin/zcamera"
 cp "$X/usr/lib/x86_64-linux-gnu/gstreamer-1.0/libgstvideo4linux2.so" "$X/usr/lib/x86_64-linux-gnu/gstreamer-1.0/libgstjpeg.so" "$US/lib/x86_64-linux-gnu/gstreamer-1.0/"
+# Audio/video decoders: AAC, MP3, FLAC, AC-3/E-AC-3, H.264, HEVC (+ Opus/Vorbis/VP8/VP9) for
+# Firefox (libavcodec) and ZWeb/GStreamer (gst-libav); see ~/zigos/codecs/BUILD.txt
+cp -a "$Z"/codecs/lib/*.so.* "$US/lib/x86_64-linux-gnu/"
+cp "$Z/codecs/gst/libgstlibav.so" "$US/lib/x86_64-linux-gnu/gstreamer-1.0/"
 (cd "$Z/zupdate" && zig build-exe src/main.zig -O ReleaseSmall -target x86_64-linux-musl -femit-bin=zigos-update)
 cp "$Z/zupdate/zigos-update" "$US/bin/zigos-update"
 (cd "$Z/drivers" && zig build-exe src/main.zig -femit-bin=out/zigos-drivers -target x86_64-linux-gnu.2.39 -O ReleaseSafe \
