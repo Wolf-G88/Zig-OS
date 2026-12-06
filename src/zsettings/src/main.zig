@@ -68,7 +68,14 @@ fn home() []const u8 {
 fn readFile(path: []const u8, buf: []u8) []const u8 {
     const f = std.fs.openFileAbsolute(path, .{}) catch return "";
     defer f.close();
-    const n = f.readAll(buf) catch return "";
+    // Raw read: some sysfs files (e.g. net/X/carrier while the link is down) fail with
+    // EINVAL, which std.posix.read treats as unreachable and crashes the app.
+    var n: usize = 0;
+    while (n < buf.len) {
+        const rc = std.os.linux.read(f.handle, buf[n..].ptr, buf.len - n);
+        if (std.os.linux.E.init(rc) != .SUCCESS or rc == 0) break;
+        n += rc;
+    }
     return buf[0..n];
 }
 fn writeFile(path: []const u8, data: []const u8) bool {
@@ -437,11 +444,139 @@ fn buildDisplay() *c.GtkWidget {
         _ = row(cd, "Brightness", "The brightness keys on the keyboard work too", slider(cur * 100 / bl_max, &onBrightness));
     } else _ = row(cd, "Brightness", "This screen has no brightness control (desktop monitors use their own buttons)", null);
     var rb: [64]u8 = undefined;
-    _ = row(cd, "Resolution", std.fmt.bufPrint(&rb, "{d} x {d}", .{ screen_w, screen_h }) catch "", null);
+    const rc = resolutionCombo();
+    _ = row(cd, "Resolution", if (rc != null) "Recommended is the screen's own size; a lower one makes everything bigger" else std.fmt.bufPrint(&rb, "{d} x {d}", .{ screen_w, screen_h }) catch "", rc);
     const tx = card(p, "Text size");
     _ = row(tx, "Font and text size", "Change these on the Fonts page", button("Open Fonts", &onGoto, @ptrCast(@constCast("fonts")), false));
     return p;
 }
+// Resolution: zdesk lists the first screen's modes in /run/zigos/display-modes
+// ("current WxH", "preferred WxH", then one WxH per line). The choice is saved as
+// resolution=WxH (or auto) in desktop.conf; zdesk applies it now and at every start.
+var res_vals: [48][:0]const u8 = undefined;
+var n_res: usize = 0;
+var res_combo: *c.GtkWidget = undefined;
+var res_prev: [32]u8 = undefined;
+var res_prev_len: usize = 0;
+var res_dialog: ?*c.GtkWidget = null;
+var res_secs: u32 = 0;
+var res_label: *c.GtkWidget = undefined;
+
+fn resolutionCombo() ?*c.GtkWidget {
+    var buf: [8192]u8 = undefined;
+    const t = readFile("/run/zigos/display-modes", &buf);
+    if (t.len == 0) return null;
+    var cur: []const u8 = "";
+    var pref: []const u8 = "";
+    const cb = c.gtk_combo_box_text_new().?;
+    n_res = 0;
+    var it = std.mem.splitScalar(u8, t, '\n');
+    while (it.next()) |l| {
+        if (std.mem.startsWith(u8, l, "current ")) {
+            cur = l[8..];
+            continue;
+        }
+        if (std.mem.startsWith(u8, l, "preferred ")) {
+            pref = l[10..];
+            res_vals[0] = "auto";
+            c.gtk_combo_box_text_append_text(@ptrCast(cb), fmtZ("{s}  (recommended)", .{pref}).ptr);
+            n_res = 1;
+            continue;
+        }
+        if (l.len == 0 or n_res >= res_vals.len) continue;
+        if (std.mem.eql(u8, l, pref)) continue;
+        res_vals[n_res] = dupZ(l);
+        c.gtk_combo_box_text_append_text(@ptrCast(cb), res_vals[n_res].ptr);
+        n_res += 1;
+    }
+    if (n_res < 2) return null;
+    var vb: [32]u8 = undefined;
+    const saved = confGet("resolution", &vb);
+    var active: usize = 0;
+    for (res_vals[1..n_res], 1..) |v, i| if (std.mem.eql(u8, v, cur) and !std.mem.eql(u8, cur, pref)) {
+        active = i;
+    };
+    _ = saved;
+    refreshing = true;
+    c.gtk_combo_box_set_active(@ptrCast(cb), @intCast(active));
+    refreshing = false;
+    res_combo = cb;
+    sig(cb, "changed", &onResolution, null);
+    return cb;
+}
+
+fn onResolution(cb: *c.GtkWidget, _: ?*anyopaque) callconv(.c) void {
+    if (refreshing) return;
+    const i = c.gtk_combo_box_get_active(@ptrCast(cb));
+    if (i < 0 or @as(usize, @intCast(i)) >= n_res) return;
+    var vb: [32]u8 = undefined;
+    const prev = confGet("resolution", &vb);
+    res_prev_len = @min(prev.len, res_prev.len);
+    @memcpy(res_prev[0..res_prev_len], prev[0..res_prev_len]);
+    if (res_prev_len == 0) {
+        @memcpy(res_prev[0..4], "auto");
+        res_prev_len = 4;
+    }
+    confSet("resolution", res_vals[@intCast(i)]);
+    pokeDesktop("resolution");
+    askKeepResolution();
+}
+
+fn askKeepResolution() void {
+    if (res_dialog) |d| c.gtk_widget_destroy(d);
+    const d = c.gtk_dialog_new().?;
+    res_dialog = d;
+    c.gtk_window_set_title(@ptrCast(d), "Display");
+    c.gtk_window_set_transient_for(@ptrCast(d), @ptrCast(window));
+    c.gtk_window_set_modal(@ptrCast(d), 1);
+    _ = c.gtk_dialog_add_button(@ptrCast(d), "Revert", 0);
+    _ = c.gtk_dialog_add_button(@ptrCast(d), "Keep changes", 1);
+    const area = c.gtk_dialog_get_content_area(@ptrCast(d));
+    res_secs = 15;
+    res_label = c.gtk_label_new("").?;
+    c.gtk_widget_set_margin_start(res_label, 20);
+    c.gtk_widget_set_margin_end(res_label, 20);
+    c.gtk_widget_set_margin_top(res_label, 16);
+    c.gtk_widget_set_margin_bottom(res_label, 16);
+    c.gtk_container_add(@ptrCast(area), res_label);
+    updateKeepLabel();
+    sig(d, "response", &onKeepResponse, null);
+    c.gtk_widget_show_all(d);
+    _ = c.g_timeout_add_seconds(1, &onKeepTick, null);
+}
+fn updateKeepLabel() void {
+    c.gtk_label_set_text(@ptrCast(res_label), fmtZ("Keep this resolution?\nGoing back to the previous one in {d} seconds.", .{res_secs}).ptr);
+}
+fn onKeepTick(_: ?*anyopaque) callconv(.c) c.gboolean {
+    if (res_dialog == null) return 0;
+    if (res_secs <= 1) {
+        revertResolution();
+        return 0;
+    }
+    res_secs -= 1;
+    updateKeepLabel();
+    return 1;
+}
+fn onKeepResponse(_: *c.GtkWidget, resp: c.gint, _: ?*anyopaque) callconv(.c) void {
+    if (resp == 1) {
+        if (res_dialog) |d| c.gtk_widget_destroy(d);
+        res_dialog = null;
+    } else revertResolution();
+}
+fn revertResolution() void {
+    if (res_dialog) |d| c.gtk_widget_destroy(d);
+    res_dialog = null;
+    confSet("resolution", res_prev[0..res_prev_len]);
+    pokeDesktop("resolution");
+    refreshing = true;
+    var active: usize = 0;
+    for (res_vals[0..n_res], 0..) |v, i| if (std.mem.eql(u8, v, res_prev[0..res_prev_len])) {
+        active = i;
+    };
+    c.gtk_combo_box_set_active(@ptrCast(res_combo), @intCast(active));
+    refreshing = false;
+}
+
 fn onGoto(_: *c.GtkWidget, data: ?*anyopaque) callconv(.c) void {
     const name = span(@ptrCast(data));
     for (page_names[0..n_pages], 0..) |n, i| if (std.mem.eql(u8, n, name)) showPage(i);
@@ -628,6 +763,8 @@ fn refreshNetwork() void {
     var any = false;
     while (it.next() catch null) |e| {
         if (std.mem.eql(u8, e.name, "lo")) continue;
+        // virtual interfaces (sit0 tunnels, hwsim0...) have no device link: not worth showing
+        if (!exists(std.fmt.allocPrint(alloc, "/sys/class/net/{s}/device", .{e.name}) catch "")) continue;
         var kb: [400]u8 = undefined;
         const kind = netKind(e.name, &kb);
         // ifconfig lines: "eth0     up    10.0.2.15"

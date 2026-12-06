@@ -267,7 +267,11 @@ fn iconPx() i32 {
     };
 }
 fn cellW() i32 {
-    return iconPx() + 60;
+    return iconPx() + if (cfg.size == .small) @as(i32, 64) else 60;
+}
+/// Label font follows the icon size, so "Recycle Bin" fits at Small icons.
+fn labelFont() *gfx.Font {
+    return if (cfg.size == .small) &m.font.tiny else &m.font.small;
 }
 fn cellH() i32 {
     return iconPx() + 36;
@@ -427,13 +431,16 @@ fn drawItemIcon(cv: *gfx.Canvas, it: *const Item, x: i32, y: i32, s: i32) void {
 
 /// Fit text into w pixels, ending with ".." when cut.
 fn fit(text: []const u8, w: i32, buf: []u8) []const u8 {
-    if (m.font.small.textWidth(text) <= w) return text;
+    return fitFont(&m.font.small, text, w, buf);
+}
+fn fitFont(fnt: *gfx.Font, text: []const u8, w: i32, buf: []u8) []const u8 {
+    if (fnt.textWidth(text) <= w) return text;
     var n = text.len;
     while (n > 0) {
         n -= 1;
         while (n > 0 and (text[n] & 0xC0) == 0x80) n -= 1;
         const s = std.fmt.bufPrint(buf, "{s}..", .{text[0..n]}) catch return text;
-        if (m.font.small.textWidth(s) <= w) return s;
+        if (fnt.textWidth(s) <= w) return s;
     }
     return text;
 }
@@ -461,12 +468,13 @@ pub fn draw() void {
         }
         drawItemIcon(&pb.canvas, it, p[0] + @divTrunc(cw - s, 2), p[1] + 6, s);
         var lb: [160]u8 = undefined;
-        const text = fit(it.label(), cw - 14, &lb);
-        const tw = m.font.small.textWidth(text);
+        const lf = labelFont();
+        const text = fitFont(lf, it.label(), cw - 12, &lb);
+        const tw = lf.textWidth(text);
         const tx = p[0] + @divTrunc(cw - tw, 2);
         const ty = p[1] + s + 12;
-        pb.canvas.roundRect(tx - 5, ty - 2, tw + 10, m.font.small.h + 4, 6, gfx.rgba(0, 0, 0, 110));
-        m.font.small.draw(&pb.canvas, tx, ty, text, m.text_col);
+        pb.canvas.roundRect(tx - 5, ty - 2, tw + 10, lf.h + 4, 6, gfx.rgba(0, 0, 0, 110));
+        lf.draw(&pb.canvas, tx, ty, text, m.text_col);
     }
     widget.show(m.S.bg_tree, pb, 16, 16);
 }
@@ -1437,6 +1445,7 @@ pub fn reload() void {
     if (std.mem.eql(u8, cmd, "wifi")) m.runPublic(.wifi);
     if (std.mem.eql(u8, cmd, "bluetooth")) m.runPublic(.bluetooth);
     if (std.mem.eql(u8, cmd, "drivers")) m.runPublic(.drivers);
+    if (std.mem.eql(u8, cmd, "resolution")) m.applyResolution();
 }
 
 pub fn init() void {
