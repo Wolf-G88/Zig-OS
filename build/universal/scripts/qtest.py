@@ -14,17 +14,18 @@ args = ['qemu-system-x86_64', '-m', os.environ.get('MEM', '2048'), '-smp', os.en
         '-device', 'usb-storage,bus=xhci.0,drive=stick']) + ['-device', 'usb-tablet,bus=xhci.0', '-device', 'usb-kbd,bus=xhci.0',
         '-audiodev', 'none,id=snd0', '-device', 'intel-hda', '-device', 'hda-duplex,audiodev=snd0', '-netdev', 'user,id=n0', '-device', 'e1000e,netdev=n0',
         ] + (['-vga', 'none', '-device', f'virtio-vga,xres={W},yres={H}'] if os.environ.get('VGA') == 'virtio' else ['-vga', 'std', '-global', f'VGA.xres={W}', '-global', f'VGA.yres={H}'])
-if mode == 'uefi':
+if mode in ('uefi', 'uefi-direct'):
     import shutil
-    shutil.copy('/usr/share/OVMF/OVMF_VARS_4M.fd', '/tmp/vars.fd')
-    args += ['-drive', 'if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd', '-drive', 'if=pflash,format=raw,file=/tmp/vars.fd']
+    vf = os.environ.get('VARS') or '/tmp/vars.fd'
+    if not os.environ.get('VARS'): shutil.copy('/usr/share/OVMF/OVMF_VARS_4M.fd', vf)
+    args += ['-drive', 'if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd', '-drive', f'if=pflash,format=raw,file={vf}']
 elif mode == 'sb':
     import shutil
     shutil.copy('/usr/share/OVMF/OVMF_VARS_4M.ms.fd', '/tmp/vars.fd')
     args[args.index('q35')] = 'q35,smm=on'
     args += ['-global', 'driver=cfi.pflash01,property=secure,value=on',
              '-drive', 'if=pflash,format=raw,unit=0,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.secboot.fd', '-drive', 'if=pflash,format=raw,unit=1,file=/tmp/vars.fd']
-elif mode == 'bios-direct':
+if mode in ('bios-direct', 'uefi-direct'):
     d = os.environ['BOOTDIR']
     args += ['-kernel', f'{d}/vmlinuz', '-initrd', f'{d}/initrd.zst', '-append', os.environ['CMDLINE'] + ' console=tty0 console=ttyS0']
 args += os.environ.get('QEXTRA', '').split()

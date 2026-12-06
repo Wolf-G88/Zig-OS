@@ -1,0 +1,12 @@
+Audio/video decoders for Firefox (dlopens libavcodec.so.60) and GStreamer/ZWeb (gst-libav).
+ffmpeg 6.1.1 (Ubuntu noble source, apt-get source ffmpeg), LGPL build:
+./configure --prefix=/opt/zff --libdir=/opt/zff/lib --disable-everything --disable-programs --disable-doc --disable-static --enable-shared \
+ --disable-avdevice --disable-swscale --disable-postproc --disable-network --disable-autodetect --enable-pthreads \
+ --enable-decoder=aac,aac_fixed,aac_latm,mp3,mp3float,mp3adu,mp3adufloat,mp2,mp2float,flac,opus,vorbis,ac3,ac3_fixed,eac3,h264,hevc,vp8,vp9,alac,pcm_s16le,pcm_s24le,pcm_f32le \
+ --enable-parser=aac,aac_latm,ac3,flac,h264,hevc,mpegaudio,opus,vorbis,vp8,vp9 \
+ --enable-bsf=h264_mp4toannexb,hevc_mp4toannexb,aac_adtstoasc,vp9_superframe_split \
+ --enable-vaapi --enable-libdrm --enable-hwaccel=h264_vaapi,hevc_vaapi,vp8_vaapi,vp9_vaapi \
+ --enable-filter=aresample,aformat,anull,null,format,yadif --enable-swresample --extra-cflags=-O2
+make -j6 && make install; strip --strip-unneeded
+gst-libav 1.24.1 (apt-get source gst-libav1.0): in ext/libav/gstav.c replace FFMPEG_LIBDIR with "/usr/lib/x86_64-linux-gnu";
+PKG_CONFIG_PATH=/opt/zff/lib/pkgconfig meson setup b --buildtype=release -Ddoc=disabled -Dtests=disabled; ninja -C b

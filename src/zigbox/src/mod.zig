@@ -225,7 +225,19 @@ pub fn coldplugOnce() usize {
             var mb: [400]u8 = undefined;
             const mp = std.fmt.bufPrintZ(&mb, "{s}/{s}/modalias", .{ dpath, dev.name }) catch continue;
             var ab: [512]u8 = undefined;
-            const al = std.mem.trim(u8, sys.readFile(mp, &ab) orelse continue, " \n");
+            var al: []const u8 = "";
+            if (sys.readFile(mp, &ab)) |t| {
+                al = std.mem.trim(u8, t, " \n");
+            } else {
+                // Some buses (mmc: eMMC / SD cards -> "mmc:block") have no modalias file;
+                // the alias is only in uevent as MODALIAS=...
+                const up = std.fmt.bufPrintZ(&mb, "{s}/{s}/uevent", .{ dpath, dev.name }) catch continue;
+                const u = sys.readFile(up, &ab) orelse continue;
+                var lines = std.mem.splitScalar(u8, u, '\n');
+                while (lines.next()) |l| if (std.mem.startsWith(u8, l, "MODALIAS=")) {
+                    al = std.mem.trim(u8, l[9..], " ");
+                };
+            }
             if (al.len == 0) continue;
             loaded += loadAlias(db, al);
         }

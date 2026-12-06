@@ -197,6 +197,10 @@ pub fn removeStale(stale_guids: []const gpt.Guid, log: *const fn ([]const u8) vo
 
 /// Create "Zig OS" -> \EFI\ZIGOS\ZIGOS.EFI on the given ESP, first in BootOrder.
 pub fn addEntry(part_num: u32, esp: gpt.Part, loader: []const u8, options: []const u8) ?u16 {
+    return addEntryNamed("Zig OS", part_num, esp, loader, options);
+}
+
+pub fn addEntryNamed(desc: []const u8, part_num: u32, esp: gpt.Part, loader: []const u8, options: []const u8) ?u16 {
     var nums: [128]u16 = undefined;
     const n = listEntries(&nums);
     var num: u16 = 0;
@@ -209,7 +213,7 @@ pub fn addEntry(part_num: u32, esp: gpt.Part, loader: []const u8, options: []con
     var i: usize = 0;
     std.mem.writeInt(u32, d[0..4], 1, .little); // LOAD_OPTION_ACTIVE
     i = 6;
-    i += utf16(d[i..], "Zig OS");
+    i += utf16(d[i..], desc);
     const fp_start = i;
     // HD(part, GPT, guid, start, size)
     d[i] = 4;
@@ -256,4 +260,47 @@ pub fn addEntry(part_num: u32, esp: gpt.Part, loader: []const u8, options: []con
     };
     if (!setBootOrder(out[0..m])) return null;
     return num;
+}
+
+/// The "Zig OS" entry that points at this EFI partition, if there is one.
+pub fn findZigEntry(esp_guid: gpt.Guid) ?u16 {
+    var nums: [128]u16 = undefined;
+    const n = listEntries(&nums);
+    for (nums[0..n]) |num| {
+        const e = parseEntry(num) orelse continue;
+        const g = e.part_guid orelse continue;
+        if (std.mem.eql(u8, &g, &esp_guid) and std.mem.eql(u8, e.desc[0..e.desc_len], "Zig OS")) return num;
+    }
+    return null;
+}
+
+/// Remove every other boot entry that points at OUR EFI partition. Some firmware (Acer/Insyde)
+/// makes its own entries for loaders it finds there and names them "ubuntu" or "Linpus Lite".
+/// Entries for other disks, network boot and the firmware's own menus have no HD() node on
+/// this partition and are left alone.
+pub fn removeOthersOnEsp(esp_guid: gpt.Guid, keep: u16, log: *const fn ([]const u8) void) void {
+    var nums: [128]u16 = undefined;
+    const n = listEntries(&nums);
+    var order: [128]u16 = undefined;
+    var on = bootOrder(&order);
+    var changed = false;
+    for (nums[0..n]) |num| {
+        if (num == keep) continue;
+        const e = parseEntry(num) orelse continue;
+        const g = e.part_guid orelse continue;
+        if (!std.mem.eql(u8, &g, &esp_guid)) continue;
+        var lb: [128]u8 = undefined;
+        log(std.fmt.bufPrint(&lb, "  removing extra boot entry Boot{X:0>4} \"{s}\"\n", .{ num, e.desc[0..e.desc_len] }) catch "");
+        var nb: [16]u8 = undefined;
+        deleteVar(std.fmt.bufPrint(&nb, "Boot{X:0>4}", .{num}) catch continue);
+        changed = true;
+        var j: usize = 0;
+        while (j < on) {
+            if (order[j] == num) {
+                std.mem.copyForwards(u16, order[j .. on - 1], order[j + 1 .. on]);
+                on -= 1;
+            } else j += 1;
+        }
+    }
+    if (changed) _ = setBootOrder(order[0..on]);
 }

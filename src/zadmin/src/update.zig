@@ -396,17 +396,31 @@ pub fn main(kernel: []const u8) u8 {
         sys.mkdirs(espdir, 0o755);
         if (sys.ok(linux.mount(espdev, espdir, "vfat", 0, @intFromPtr("umask=0077")))) {
             sys.mkdirs(espdir ++ "/EFI/ZIGOS", 0o755);
-            sys.mkdirs(espdir ++ "/EFI/BOOT", 0o755);
             var ok_k = inst.copyFile(kz, espdir ++ "/EFI/ZIGOS/ZIGOS.NEW");
             if (ok_k) {
                 // Keep the previous kernel as ZIGOS-PREV.EFI.
                 _ = linux.rename(espdir ++ "/EFI/ZIGOS/ZIGOS.EFI", espdir ++ "/EFI/ZIGOS/ZIGOS-PREV.EFI");
                 ok_k = sys.ok(linux.rename(espdir ++ "/EFI/ZIGOS/ZIGOS.NEW", espdir ++ "/EFI/ZIGOS/ZIGOS.EFI"));
             }
-            if (ok_k and inst.copyFile(kz, espdir ++ "/EFI/BOOT/BOOTX64.NEW"))
-                _ = linux.rename(espdir ++ "/EFI/BOOT/BOOTX64.NEW", espdir ++ "/EFI/BOOT/BOOTX64.EFI");
-            if (ok_k and @import("bios.zig").available() and sys.exists(espdir ++ "/syslinux/syslinux.cfg"))
-                _ = @import("bios.zig").install(espdir);
+            // Universal edition: when the firmware has our "Zig OS" entry, drop the EFI/BOOT
+            // fallback and GRUB copies other firmware lists as extra items ("ubuntu",
+            // "Linpus Lite" on Acer), and the entries it made for them.
+            const bios = @import("bios.zig");
+            const efi = @import("efi.zig");
+            var zig_entry: ?u16 = null;
+            if (bios.available() and efi.available() and efi.mountVars()) zig_entry = efi.findZigEntry(esp.guid);
+            const keep_fb = zig_entry == null;
+            if (ok_k and keep_fb) {
+                sys.mkdirs(espdir ++ "/EFI/BOOT", 0o755);
+                if (inst.copyFile(kz, espdir ++ "/EFI/BOOT/BOOTX64.NEW"))
+                    _ = linux.rename(espdir ++ "/EFI/BOOT/BOOTX64.NEW", espdir ++ "/EFI/BOOT/BOOTX64.EFI");
+            }
+            if (ok_k and bios.available() and sys.exists(espdir ++ "/syslinux/syslinux.cfg"))
+                _ = bios.install(espdir, keep_fb);
+            if (ok_k) if (zig_entry) |num| {
+                bios.removeFallback(espdir);
+                efi.removeOthersOnEsp(esp.guid, num, &logOut);
+            };
             linux.sync();
             _ = linux.umount2(espdir, 0);
             sys.out(if (ok_k) "  kernel updated (previous one kept as EFI/ZIGOS/ZIGOS-PREV.EFI)\n" else "  kernel could NOT be updated; the old kernel is still used\n");
@@ -419,4 +433,8 @@ pub fn main(kernel: []const u8) u8 {
     linux.sync();
     if (!online) sys.print("\n\x1b[1;32mZig OS is updated\x1b[0m ({s} -> {s}). Remove the USB stick and type: reboot\n", .{ old_v, new_v });
     return 0;
+}
+
+fn logOut(t: []const u8) void {
+    sys.out(t);
 }

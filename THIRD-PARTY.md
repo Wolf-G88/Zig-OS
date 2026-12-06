@@ -36,6 +36,8 @@ attached to that release as `packages.txt`.
 | curl / libcurl | Ubuntu | curl license (MIT-style) |
 | GnuTLS, Nettle | Ubuntu | LGPL-2.1-or-later / LGPL-3.0-or-later |
 | GStreamer + plugins (video in the web browser) | Ubuntu | LGPL-2.1-or-later |
+| FFmpeg 6.1.1 (libavcodec etc., audio/video decoders for Firefox and ZWeb: AAC, MP3, H.264, HEVC, VP8/9, Opus...) | Ubuntu source, rebuilt as a small LGPL-only shared build, see build/universal/codecs/BUILD.txt | LGPL-2.1-or-later |
+| gst-libav 1.24.1 | Ubuntu source, rebuilt against that FFmpeg (one-line path change) | LGPL-2.1-or-later |
 | squashfs-tools, zstd | build tools / Ubuntu | GPL-2.0 / BSD-3-Clause |
 | pci.ids | Ubuntu `pci.ids` | GPL-2.0-or-later or BSD-3-Clause |
 | tzdata | Ubuntu | Public domain |
@@ -44,6 +46,8 @@ attached to that release as `packages.txt`.
 | Adwaita and hicolor icon themes | Ubuntu | LGPL-3.0 / CC BY-SA 3.0 |
 | GNU C library, libstdc++ and other runtime libraries | Ubuntu | LGPL-2.1 / GPL-3.0 with runtime exception |
 | Zig compiler (build tool only, not in the image) | ziglang.org via PyPI `ziglang` | MIT |
+
+Some of these decoders (for example H.264, HEVC and AAC) cover formats that are patented in some countries. Zig OS includes only decoders, as most Linux distributions do; whether a patent license is needed where you live is your own responsibility.
 
 Apps installed later from Flathub through the App Store are not part of Zig
 OS; each comes with its own license.
