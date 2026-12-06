@@ -13,8 +13,11 @@ Ubuntu Linux kernel. The ISO is built on an Ubuntu 24.04 x86-64 machine.
 | Folder | What it is |
 |---|---|
 | `src/zigbox` | init, shell and core tools in one static Zig binary (no libc); also the module loader (`coldplug`, `modprobe`), `netwatch` (auto cable/phone tethering) and the live-media finder |
-| `src/zdesk` | the desktop: Wayland compositor (wlroots), dock, top-right menu, desktop icons, right-click menus, Wi-Fi/Bluetooth/Drivers panels, on-screen keyboard |
+| `src/zdesk` | the desktop: Wayland compositor (wlroots), dock, top-right menu, desktop icons, right-click menus, minimize, Wi-Fi/Bluetooth/Drivers panels, on-screen keyboard, battery meter and lid/power handling, screenshot tool |
 | `src/zadmin` | installer, updater, accounts, `zoo`/`sudo` |
+| `src/zsettings` | Settings app (GTK3): Personalize, Display, Sound, Network, Bluetooth, Drivers, Power & battery, Fonts, Date & time, Accounts, Update, About |
+| `src/zcamera` | Camera app (GTK3 + GStreamer): photos and videos |
+| `src/zupdate` | `zigos-update`: checks GitHub Releases for a newer build, downloads and verifies it (see UPDATES.md) |
 | `src/zigos-drivers` | finds hardware that needs firmware and downloads it (Drivers panel helper) |
 | `src/zfiles`, `src/zmount` | file manager and drive mounting helper |
 | `src/zweb` | small WebKitGTK browser |
@@ -38,6 +41,9 @@ cd src/zadmin  && zig build --release=small     # zig-out/bin/zadmin, zoo
 cd src/zdesk   && sh build.sh                    # ../out/zdesk
 cd src/zfiles  && zig build --release=small
 cd src/zstore  && zig build --release=small
+cd src/zsettings && zig build --release=safe
+cd src/zcamera   && zig build --release=safe
+cd src/zupdate   && zig build-exe src/main.zig -O ReleaseSmall -target x86_64-linux-musl -femit-bin=zigos-update
 ```
 
 (Zig 0.15: use `--release=small`, not `-Doptimize=...`.)
@@ -52,7 +58,9 @@ cd src/zstore  && zig build --release=small
 3. Secure Boot: Ubuntu's `shim-signed` and `grub-efi-amd64-signed`.
 4. Base root tree: `build/base/mkroot.sh` (Ubuntu runtime libraries, Firefox,
    Mesa, fonts, trimmed).
-5. Art: `python3 build/universal/scripts/art.py art/ <out>` converts Wolf's PNGs.
+5. Art: `python3 build/universal/scripts/art.py art/ <out>` converts Wolf's PNGs to the
+   desktop's raw formats; the build also expects `settings-background.jpg` (from
+   `art/settings-background.png`) and `wallpaper-wolf.jpg` (from `art/wallpaper.png`) there.
 6. `ZIGOS_VERSION=v2026.12.06 build/universal/scripts/build-universal.sh`
    produces `zigos-universal.iso` (hybrid: USB stick, Ventoy, CD-R; BIOS and
    UEFI with Secure Boot on).
