@@ -49,10 +49,11 @@ pub fn askNewPassword(out: []u8) ?[]const u8 {
 pub fn passwd(args: []const [*:0]const u8) u8 {
     if (!needRoot("passwd")) return 1;
     var del = false;
+    var from_stdin = false;
     var name: ?[]const u8 = null;
     for (args[1..]) |a| {
         const s = std.mem.span(a);
-        if (std.mem.eql(u8, s, "-d")) del = true else name = s;
+        if (std.mem.eql(u8, s, "-d")) del = true else if (std.mem.eql(u8, s, "--stdin")) from_stdin = true else name = s;
     }
     var nb: [64]u8 = undefined;
     const who = name orelse callerName(&nb) orelse {
@@ -64,7 +65,12 @@ pub fn passwd(args: []const [*:0]const u8) u8 {
         return 1;
     }
     var hb: [128]u8 = undefined;
-    const hash: []const u8 = if (del) "" else askNewPassword(&hb) orelse {
+    var sb: [256]u8 = undefined;
+    // --stdin: one line = the new password (the Settings app uses this; empty = no password)
+    const hash: []const u8 = if (del) "" else if (from_stdin) blk: {
+        const p = tty.readLine(&sb) orelse "";
+        break :blk if (p.len == 0) "" else acct.hashPassword(p, &hb);
+    } else askNewPassword(&hb) orelse {
         sys.err("passwd: unchanged\n");
         return 1;
     };

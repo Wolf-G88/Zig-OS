@@ -167,7 +167,8 @@ pub fn main(args: []const [*:0]const u8) u8 {
             return 1;
         }
         if (!loopMount(media ++ "/zigos/usr.sqfs", "/usr", "squashfs")) {
-            sys.err("zigos-media: cannot mount /usr\n");
+            sys.err("\x1b[1;31mZig OS: the system files on the boot stick are damaged or were not fully copied.\n" ++
+                "Copy the Zig OS .iso to the stick again, then use Eject / Safely Remove before unplugging it.\x1b[0m\n");
             return 1;
         }
         live = true;

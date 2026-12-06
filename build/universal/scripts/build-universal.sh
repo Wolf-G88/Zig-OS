@@ -35,14 +35,40 @@ mkdir -p "$R/sbin"; for a in modprobe rmmod; do ln -sfn /bin/zigbox "$R/sbin/$a"
 # desktop + drivers helper
 (cd "$Z/zd/zdesk" && sh build.sh)
 cp "$Z/zd/out/zdesk" "$US/bin/zdesk"
+# Settings app (GTK3) + its art
+(cd "$Z/zsettings" && zig build --release=safe)
+cp "$Z/zsettings/zig-out/bin/zsettings" "$US/bin/zsettings"
+mkdir -p "$US/share/zigos/settings" "$US/share/zigos/wallpapers"
+cp "$U/art/settings-background.jpg" "$US/share/zigos/settings/background.png"
+cp "$U/art/wallpaper-wolf.jpg" "$US/share/zigos/wallpapers/Zig OS wolf.jpg"
+# time zones + fonts (Office-compatible Carlito/Caladea, emoji, Noto for other scripts)
+X=$Z/dl/extra/x
+rm -rf "$US/share/zoneinfo"; cp -a "$X/usr/share/zoneinfo" "$US/share/zoneinfo"; rm -f "$US/share/zoneinfo/localtime"
+mkdir -p "$US/share/fonts/truetype/crosextra" "$US/share/fonts/truetype/noto"
+cp "$X"/usr/share/fonts/truetype/crosextra/*.ttf "$US/share/fonts/truetype/crosextra/"
+cp "$X/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf" "$US/share/fonts/truetype/noto/"
+for f in Sans Serif SansArabic SansHebrew SansDevanagari SansBengali SansThai SansTamil SansTelugu SansKannada SansMalayalam \
+         SansGujarati SansGurmukhi SansArmenian SansGeorgian SansEthiopic SansKhmer SansLao SansSinhala SansMyanmar SansMono; do
+  for w in Regular Bold; do [ -f "$X/usr/share/fonts/truetype/noto/Noto$f-$w.ttf" ] && cp "$X/usr/share/fonts/truetype/noto/Noto$f-$w.ttf" "$US/share/fonts/truetype/noto/"; done
+done
+# Camera app (GStreamer: v4l2 + jpeg plugins added) and the online updater
+(cd "$Z/zcamera" && zig build --release=safe)
+cp "$Z/zcamera/zig-out/bin/zcamera" "$US/bin/zcamera"
+cp "$X/usr/lib/x86_64-linux-gnu/gstreamer-1.0/libgstvideo4linux2.so" "$X/usr/lib/x86_64-linux-gnu/gstreamer-1.0/libgstjpeg.so" "$US/lib/x86_64-linux-gnu/gstreamer-1.0/"
+(cd "$Z/zupdate" && zig build-exe src/main.zig -O ReleaseSmall -target x86_64-linux-musl -femit-bin=zigos-update)
+cp "$Z/zupdate/zigos-update" "$US/bin/zigos-update"
 (cd "$Z/drivers" && zig build-exe src/main.zig -femit-bin=out/zigos-drivers -target x86_64-linux-gnu.2.39 -O ReleaseSafe \
    -lc -lcurl-gnutls -I/usr/include -I/usr/include/x86_64-linux-gnu -L/usr/lib/x86_64-linux-gnu)
 cp "$Z/drivers/out/zigos-drivers" "$US/bin/zigos-drivers"
 cp /usr/share/misc/pci.ids "$US/share/zigos/pci.ids"
+# ALSA UCM profiles (SOF / HDA-DSP laptops need them for PipeWire outputs)
+rm -rf "$US/share/alsa/ucm2"; cp -a $Z/dl/ucm/x/usr/share/alsa/ucm2 "$US/share/alsa/"
 
 # wired network: ask for an address on the first Ethernet port once drivers are loaded
 sed -i 's|^udevadm settle --timeout=8$|udevadm settle --timeout=8\nnetwatch > /var/log/netwatch.log 2>\&1 \&|' "$US/bin/zdesk-session"
 grep -q 'netwatch' "$US/bin/zdesk-session"
+sed -i 's|^netwatch > /var/log/netwatch.log 2>\&1 \&$|&\nzigos-update watch > /var/log/zigos-update.log 2>\&1 \&|' "$US/bin/zdesk-session"
+grep -q 'zigos-update watch' "$US/bin/zdesk-session"
 # installer/updater with BIOS + UEFI (systemd-boot) support; the Stream-only disk kernel is not used
 (cd "$Z/zadmin/src" && zig build --release=small)
 cp "$Z/zadmin/src/zig-out/bin/zadmin" "$US/sbin/zadmin"
@@ -62,6 +88,7 @@ mkdir -p "$US/share/zigos/icons"
 for i in computer trash-empty trash-full; do cp "$U/art/$i.bgra" "$US/share/zigos/icons/"; done
 
 # kernel modules: all of them in /usr, the boot-critical ones also in the initramfs
+[ -f /tmp/kx.dep ] && python3 -I "$U/scripts/fix-mod-deps.py" "$Z/dl/kx/lib/modules/$V" "$U/mods/usr/lib/modules/$V" /tmp/kx.dep | tail -1
 cp -a "$U/mods/usr/lib/modules" "$US/lib/"
 mkdir -p "$R/usr/lib/modules/$V"
 python3 -I "$U/scripts/initrd-mods.py" "$U/mods/usr/lib/modules/$V" "$R/usr/lib/modules/$V"
@@ -77,6 +104,9 @@ depmod -b "$US" "$V"
 # boot: load drivers for the boot stick before looking for it is done inside zigos-media
 echo "Zig OS $VERSION ($(date -u +%F))" > "$R/etc/zigos/version"
 echo universal > "$R/etc/zigos/edition"
+# online updates: GitHub releases tagged vYYYY.MM.DD[-N]
+echo "${ZIGOS_TAG:-v$(date -u +%Y.%m.%d)}" > "$R/etc/zigos/release-tag"
+echo "https://api.github.com/repos/Wolf-G88/Zig-OS/releases/latest" > "$R/etc/zigos/update-url"
 # ties the initramfs to its own ISO (a Ventoy stick may hold older Zig OS ISOs too)
 BUILD_ID="$(date -u +%Y%m%d%H%M%S)-$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n')"
 echo "$BUILD_ID" > "$R/etc/zigos/build-id"
@@ -84,6 +114,13 @@ echo "$BUILD_ID" > "$R/etc/zigos/build-id"
 # ---- pack
 I=$B/iso; mkdir -p "$I/zigos" "$I/EFI/BOOT" "$I/boot/isolinux"
 echo "$BUILD_ID" > "$I/zigos/build-id"
+# GTK: Noto Sans UI font; minimize/maximize/close buttons on app title bars
+G=$R/etc/gtk-3.0/settings.ini
+grep -q gtk-font-name "$G" || echo "gtk-font-name = Noto Sans 10" >> "$G"
+grep -q gtk-decoration-layout "$G" || echo "gtk-decoration-layout = menu:minimize,maximize,close" >> "$G"
+# font cache for the new font set (else every app rescans the fonts on first start)
+FC=$B/fcroot; rm -rf "$FC"; mkdir -p "$FC"; ln -s "$R/etc" "$FC/etc"; ln -s "$US" "$FC/usr"; ln -s "$R/var" "$FC/var"
+rm -rf "$R/var/cache/fontconfig"/*; fc-cache -f -y "$FC" >/dev/null 2>&1 || echo "fc-cache failed"; rm -rf "$FC"
 mksquashfs "$US" "$I/zigos/usr.sqfs" -comp ${SQ_COMP:-zstd -Xcompression-level 19} -b 1M -no-progress -quiet -all-root
 cp "$Z/m8/iso/zigos/firefox.sqfs" "$Z/m8/iso/zigos/webkit.sqfs" "$I/zigos/"
 printf 'dir /dev 0755 0 0\nnod /dev/console 0600 0 0 c 5 1\nnod /dev/null 0666 0 0 c 1 3\n' > "$B/devnodes.list"

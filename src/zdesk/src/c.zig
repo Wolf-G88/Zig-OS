@@ -15,6 +15,8 @@ pub const c = @cImport({
     @cInclude("wlr/types/wlr_data_device.h");
     @cInclude("wlr/types/wlr_input_device.h");
     @cInclude("wlr/types/wlr_keyboard.h");
+    @cInclude("wlr/interfaces/wlr_keyboard.h");
+    @cInclude("wlr/types/wlr_switch.h");
     @cInclude("wlr/types/wlr_output.h");
     @cInclude("wlr/types/wlr_output_layout.h");
     @cInclude("wlr/types/wlr_pointer.h");

@@ -8,7 +8,7 @@ outdir = os.environ.get('OUT', '/tmp/qshots'); os.makedirs(outdir, exist_ok=True
 W, H = int(os.environ.get('W', 1920)), int(os.environ.get('H', 1080))
 qmp_path = '/tmp/qmp.sock'
 if os.path.exists(qmp_path): os.unlink(qmp_path)
-args = ['qemu-system-x86_64', '-m', os.environ.get('MEM', '2048'), '-smp', '4', '-cpu', 'max', '-machine', 'q35',
+args = ['qemu-system-x86_64', '-m', os.environ.get('MEM', '2048'), '-smp', os.environ.get('SMP', '4'), '-cpu', 'max', '-machine', 'q35',
         '-qmp', f'unix:{qmp_path},server,nowait', '-serial', 'stdio', '-display', 'none',
         '-device', 'qemu-xhci,id=xhci'] + ([] if iso == 'none' else ['-drive', f'if=none,id=stick,format=raw,file={iso},readonly=on',
         '-device', 'usb-storage,bus=xhci.0,drive=stick']) + ['-device', 'usb-tablet,bus=xhci.0', '-device', 'usb-kbd,bus=xhci.0',

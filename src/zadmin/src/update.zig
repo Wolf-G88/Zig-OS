@@ -102,6 +102,14 @@ pub fn copyVersion() void {
     var b: [160]u8 = undefined;
     sys.mkdirs(target ++ "/etc/zigos", 0o755);
     _ = sys.writeFileAtomic(target ++ "/etc/zigos/version", std.fmt.bufPrint(&b, "{s}\n", .{v}) catch return, 0o644);
+    // release tag and update address for online updates (zigos-update)
+    for ([_][]const u8{ "release-tag", "update-url" }) |nm| {
+        var fb: [512]u8 = undefined;
+        var pb: [96]u8 = undefined;
+        var tp: [128]u8 = undefined;
+        const d = sys.readFile(sys.zfmt(&pb, "/etc/zigos/{s}", .{nm}), &fb) orelse continue;
+        _ = sys.writeFileAtomic(std.mem.span(sys.zfmt(&tp, target ++ "/etc/zigos/{s}", .{nm})), d, 0o644);
+    }
 }
 
 const Found = struct { disk: inst.DiskInfo, root: gpt.Part, esp: ?gpt.Part };
@@ -201,7 +209,10 @@ pub fn main(kernel: []const u8) u8 {
         return 1;
     }
     sys.out("\n\x1b[1;36mUpdate Zig OS\x1b[0m\n");
-    sys.out("This replaces the system on this computer with the one on this USB stick.\n");
+    if (std.posix.getenv("ZIGOS_ONLINE_UPDATE") != null)
+        sys.out("This replaces the system on this computer with the downloaded new version.\n")
+    else
+        sys.out("This replaces the system on this computer with the one on this USB stick.\n");
     sys.out("Files, accounts, passwords, saved Wi-Fi and settings are kept.\n");
 
     var kb: [256]u8 = undefined;
@@ -289,9 +300,11 @@ pub fn main(kernel: []const u8) u8 {
     sys.print("  Space needed:  {d} MB (free: {d} MB)\n", .{ need.total * 11 / 10 >> 20, free >> 20 });
     if (free < need.total * 11 / 10) return inst.failed("not enough free space on the computer's disk for a safe update");
 
+    // online updates (zigos-update install) were already confirmed with a click
+    const online = std.posix.getenv("ZIGOS_ONLINE_UPDATE") != null;
     var cb: [32]u8 = undefined;
-    sys.out("\nType UPDATE (capitals) to update, anything else cancels: ");
-    const conf = std.mem.trim(u8, tty.readLine(&cb) orelse "", " \t");
+    if (!online) sys.out("\nType UPDATE (capitals) to update, anything else cancels: ");
+    const conf = if (online) "UPDATE" else std.mem.trim(u8, tty.readLine(&cb) orelse "", " \t");
     if (!std.mem.eql(u8, conf, "UPDATE")) {
         sys.out("Cancelled. Nothing was changed.\n");
         return 1;
@@ -404,6 +417,6 @@ pub fn main(kernel: []const u8) u8 {
     inst.step("Cleaning up");
     rmTree(linux.AT.FDCWD, stage);
     linux.sync();
-    sys.print("\n\x1b[1;32mZig OS is updated\x1b[0m ({s} -> {s}). Remove the USB stick and type: reboot\n", .{ old_v, new_v });
+    if (!online) sys.print("\n\x1b[1;32mZig OS is updated\x1b[0m ({s} -> {s}). Remove the USB stick and type: reboot\n", .{ old_v, new_v });
     return 0;
 }

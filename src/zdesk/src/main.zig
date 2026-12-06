@@ -10,6 +10,10 @@ const wifi = @import("wifi.zig");
 const hw = @import("hwctl.zig");
 const bt = @import("bt.zig");
 const drivers = @import("drivers.zig");
+const desktop = @import("desktop.zig");
+const osk = @import("osk.zig");
+const power = @import("power.zig");
+const shot = @import("shot.zig");
 pub const gfx = @import("gfx.zig");
 
 const alloc = std.heap.c_allocator;
@@ -30,7 +34,8 @@ pub const dim_dark = gfx.rgba(90, 95, 110, 255);
 const dock_h = 60;
 const dock_icon = 44;
 const dock_gap = 14;
-const status_w = 200;
+var status_w: i32 = 200;
+const bat_w: i32 = 70; // battery glyph + percent, left of Wi-Fi
 pub const status_h = 34;
 const menu_w = 280;
 const row_h = 40;
@@ -123,6 +128,8 @@ const View = struct {
     request_resize: c.struct_wl_listener = undefined,
     request_maximize: c.struct_wl_listener = undefined,
     request_fullscreen: c.struct_wl_listener = undefined,
+    request_minimize: c.struct_wl_listener = undefined,
+    minimized: bool = false,
     maximized: bool = false,
     fullscreen: bool = false,
     saved: [4]i32 = .{ 0, 0, 0, 0 },
@@ -140,7 +147,7 @@ const Keyboard = struct {
 const Grab = enum { none, move, resize };
 
 const MenuItem = struct { label: []const u8, action: Action };
-const Action = enum { computer, trash, report, terminal, firefox, zweb, disks, install, update, files, settings, wifi, vol_up, vol_down, mute, vol_slider, bright_slider, airplane, shortcuts, bluetooth, restart, poweroff, store, drivers, none };
+pub const Action = enum { computer, trash, report, terminal, firefox, zweb, disks, install, update, files, settings, wifi, vol_up, vol_down, mute, vol_slider, bright_slider, airplane, shortcuts, bluetooth, restart, poweroff, store, drivers, osk, screenshot, camera, none };
 
 pub const S = struct {
     pub var display: *c.struct_wl_display = undefined;
@@ -177,6 +184,7 @@ pub const S = struct {
     pub var resize_edges: u32 = 0;
 
     pub var have_keyboard = false;
+    pub var outputs: [4]?*c.struct_wlr_output = .{ null, null, null, null };
 
     pub var new_output: c.struct_wl_listener = undefined;
     pub var new_xdg_surface: c.struct_wl_listener = undefined;
@@ -238,7 +246,59 @@ fn listen(sig: *c.struct_wl_signal, l: *c.struct_wl_listener, f: *const fn ([*c]
 
 const dock_items = [_]Action{ .settings, .terminal, .firefox, .files, .store };
 
-fn drawIcon(cv: *gfx.Canvas, a: Action, x: i32, y: i32, sz: i32) void {
+/// Dock = fixed app icons + one icon per open window of any other app (store apps,
+/// GParted, ...), so minimized windows always have a way back.
+const DockEnt = struct { action: Action, view: ?*View = null };
+var dock_ents: [24]DockEnt = undefined;
+var dock_n: usize = 0;
+
+fn matchesFixed(app_id: []const u8) bool {
+    for (dock_items) |a| if (a != .settings and appMatches(a, app_id)) return true;
+    return false;
+}
+fn buildDockEnts() void {
+    dock_n = 0;
+    for (dock_items) |a| {
+        dock_ents[dock_n] = .{ .action = a };
+        dock_n += 1;
+    }
+    for (S.views) |slot| if (slot) |v| {
+        if (!v.mapped or dock_n >= dock_ents.len) continue;
+        const aid = if (v.toplevel.app_id) |p| std.mem.span(p) else "";
+        if (matchesFixed(aid)) continue;
+        dock_ents[dock_n] = .{ .action = .none, .view = v };
+        dock_n += 1;
+    };
+}
+fn viewTitle(v: *View) []const u8 {
+    if (v.toplevel.title) |t| return std.mem.span(t);
+    if (v.toplevel.app_id) |t| return std.mem.span(t);
+    return "Window";
+}
+fn drawWindowIcon(cv: *gfx.Canvas, v: *View, x: i32, y: i32, sz: i32) void {
+    cv.roundRect(x + 2, y + 2, sz - 4, sz - 4, 10, gfx.rgba(70, 110, 200, 255));
+    const t = viewTitle(v);
+    if (t.len > 0) {
+        var up: [1]u8 = .{std.ascii.toUpper(t[0])};
+        const tw = font.small.textWidth(&up);
+        font.small.draw(cv, x + @divTrunc(sz - tw, 2), y + @divTrunc(sz - font.small.h, 2), &up, text_col);
+    }
+}
+fn dockClick(i: usize) void {
+    const e = dock_ents[i];
+    if (e.view) |v| {
+        // like Windows: clicking the active window's icon minimizes it
+        if (!v.minimized and focusedView() == v) minimize(v) else focusView(v, v.toplevel.base.*.surface);
+        return;
+    }
+    if (e.action == .settings) return toggleAppMenu();
+    if (findView(e.action)) |v| {
+        if (!v.minimized and focusedView() == v) return minimize(v);
+    }
+    run(e.action);
+}
+
+pub fn drawIcon(cv: *gfx.Canvas, a: Action, x: i32, y: i32, sz: i32) void {
     const fx: f32 = @floatFromInt(x);
     const fy: f32 = @floatFromInt(y);
     const s: f32 = @floatFromInt(sz);
@@ -305,11 +365,13 @@ fn btPresent() bool {
 }
 
 fn drawDock() void {
-    const n: i32 = dock_items.len;
+    buildDockEnts();
+    const n: i32 = @intCast(dock_n);
     const w = n * dock_icon + (n + 1) * dock_gap;
     const pb = newPixBuf(w, dock_h) catch return;
     pb.canvas.roundRect(0, 0, w, dock_h, dock_h / 2, glass);
-    for (dock_items, 0..) |a, i| {
+    for (dock_ents[0..dock_n], 0..) |ent, i| {
+        const a = ent.action;
         const x = dock_gap + @as(i32, @intCast(i)) * (dock_icon + dock_gap);
         const iy = @divTrunc(dock_h - dock_icon, 2);
         const launching = a != .settings and isLaunching(a);
@@ -322,8 +384,13 @@ fn drawDock() void {
             }
             pb.canvas.roundRect(x - 5, iy - 3, dock_icon + 10, dock_icon + 6, 12, gfx.rgba(255, 255, 255, alpha));
         }
-        drawIcon(&pb.canvas, a, x, iy, dock_icon);
-        if (a != .settings and findView(a) != null) pb.canvas.disc(@floatFromInt(x + @divTrunc(dock_icon, 2)), @floatFromInt(dock_h - 5), 2.5, text_col);
+        if (ent.view) |v| {
+            drawWindowIcon(&pb.canvas, v, x, iy, dock_icon);
+            pb.canvas.disc(@floatFromInt(x + @divTrunc(dock_icon, 2)), @floatFromInt(dock_h - 5), 2.5, if (v.minimized) dim_col else text_col);
+        } else {
+            drawIcon(&pb.canvas, a, x, iy, dock_icon);
+            if (a != .settings) if (findView(a)) |v| pb.canvas.disc(@floatFromInt(x + @divTrunc(dock_icon, 2)), @floatFromInt(dock_h - 5), 2.5, if (v.minimized) dim_col else text_col);
+        }
     }
     S.dock.show(S.ui_tree, pb, @divTrunc(S.screen_w - w, 2), S.screen_h - dock_h - 10);
     placeChrome();
@@ -333,15 +400,17 @@ fn clockText(buf: []u8) []const u8 {
     var t: c.time_t = c.time(null);
     var tmv: c.struct_tm = undefined;
     _ = c.localtime_r(&t, &tmv);
+    if (desktop.cfg.clock24) return std.fmt.bufPrint(buf, "{d:0>2}:{d:0>2}", .{ @as(u32, @intCast(tmv.tm_hour)), @as(u32, @intCast(tmv.tm_min)) }) catch "";
     const h: i32 = if (@mod(tmv.tm_hour, 12) == 0) 12 else @mod(tmv.tm_hour, 12);
     return std.fmt.bufPrint(buf, "{d}:{d:0>2} {s}", .{ h, @as(u32, @intCast(tmv.tm_min)), if (tmv.tm_hour < 12) "AM" else "PM" }) catch "";
 }
 
 pub fn drawStatus() void {
+    status_w = if (power.hasBattery()) 200 + bat_w else 200; // battery drivers may load after the desktop starts
     const pb = newPixBuf(status_w, status_h) catch return;
     pb.canvas.roundRect(0, 0, status_w, status_h, status_h / 2, if (S.dropdown.visible()) glass_hi else glass);
     switch (S.hover_status) {
-        0 => pb.canvas.roundRect(4, 3, status_w - 92, status_h - 6, 14, gfx.rgba(255, 255, 255, 40)),
+        0 => pb.canvas.roundRect(4, 3, status_w - 92 - (if (power.hasBattery()) bat_w else 0), status_h - 6, 14, gfx.rgba(255, 255, 255, 40)),
         1 => pb.canvas.roundRect(status_w - 82, 3, 38, status_h - 6, 12, gfx.rgba(255, 255, 255, 40)),
         2 => pb.canvas.roundRect(status_w - 44, 3, 36, status_h - 6, 12, gfx.rgba(255, 255, 255, 40)),
         else => {},
@@ -349,8 +418,18 @@ pub fn drawStatus() void {
     var tb: [32]u8 = undefined;
     const t = clockText(&tb);
     font.small.draw(&pb.canvas, 16, @divTrunc(status_h - font.small.h, 2), t, text_col);
-    drawWifi(&pb.canvas, status_w - 62, status_h - 9, wifiUp());
-    drawBluetooth(&pb.canvas, status_w - 26, status_h / 2, btPresent() and bt.isOn());
+    if (power.hasBattery()) {
+        if (S.hover_status == 3) pb.canvas.roundRect(status_w - 92 - bat_w, 3, bat_w - 4, status_h - 6, 12, gfx.rgba(255, 255, 255, 40));
+        const bx = status_w - 92 - bat_w + 6;
+        power.drawBattery(&pb.canvas, bx, @divTrunc(status_h - 14, 2));
+        if (power.battery()) |b| {
+            var pbuf: [8]u8 = undefined;
+            const ptxt = std.fmt.bufPrint(&pbuf, "{d}%", .{b.pct}) catch "";
+            font.small.draw(&pb.canvas, bx + 30, @divTrunc(status_h - font.small.h, 2), ptxt, text_col);
+        }
+    }
+    drawWifi(&pb.canvas, @floatFromInt(status_w - 62), status_h - 9, wifiUp());
+    drawBluetooth(&pb.canvas, @floatFromInt(status_w - 26), status_h / 2, btPresent() and bt.isOn());
     S.status.show(S.ui_tree, pb, S.screen_w - status_w - 10, 8);
     placeChrome();
 }
@@ -361,7 +440,7 @@ fn focusedView() ?*View {
     const surf = S.seat.keyboard_state.focused_surface orelse return null;
     const t = c.wlr_xdg_toplevel_try_from_wlr_surface(surf) orelse return null;
     for (S.views) |slot| if (slot) |v| {
-        if (v.toplevel == t and v.mapped) return v;
+        if (v.toplevel == t and v.mapped and !v.minimized) return v;
     };
     return null;
 }
@@ -413,7 +492,7 @@ fn inChromeArea(x: f64, y: f64) bool {
     const sh: f64 = @floatFromInt(S.screen_h);
     const sw: f64 = @floatFromInt(S.screen_w);
     if (y >= sh - dock_h - 40) return true;
-    return y < status_h + 30 and x >= sw - status_w - 40;
+    return y < status_h + 30 and x >= sw - @as(f64, @floatFromInt(status_w)) - 40;
 }
 
 /// Pointer at the bottom edge (or the top edge for full screen) brings the dock back;
@@ -451,21 +530,30 @@ fn onHideTimer(_: ?*anyopaque) callconv(.c) c_int {
 }
 
 fn batteryText(buf: []u8) []const u8 {
-    var b1: [16]u8 = undefined;
-    var b2: [32]u8 = undefined;
-    const cap = readSys("/sys/class/power_supply/BAT0/capacity", &b1);
-    if (cap.len == 0) return "No battery";
-    const st = readSys("/sys/class/power_supply/BAT0/status", &b2);
-    return std.fmt.bufPrint(buf, "Battery  {s}%  {s}", .{ cap, st }) catch "";
+    return power.batteryText(buf);
 }
 
-const dropdown_items = [_]MenuItem{
+/// The drop-down for this system (no Drivers entry where the drivers helper isn't installed).
+var dropdown_items: []const MenuItem = &dropdown_all;
+var dropdown_buf: [dropdown_all.len]MenuItem = undefined;
+fn initDropdown() void {
+    var n: usize = 0;
+    for (dropdown_all) |it| {
+        if (it.action == .drivers and !haveFile("/usr/bin/zigos-drivers")) continue;
+        dropdown_buf[n] = it;
+        n += 1;
+    }
+    dropdown_items = dropdown_buf[0..n];
+}
+
+const dropdown_all = [_]MenuItem{
     .{ .label = "Wi-Fi", .action = .wifi },
     .{ .label = "Volume", .action = .vol_slider },
     .{ .label = "Brightness", .action = .bright_slider },
     .{ .label = "Airplane mode", .action = .airplane },
     .{ .label = "Bluetooth", .action = .bluetooth },
     .{ .label = "Drivers", .action = .drivers },
+    .{ .label = "On-screen keyboard", .action = .osk },
     .{ .label = "Battery", .action = .none },
     .{ .label = "Settings", .action = .settings },
     .{ .label = "Save report to USB", .action = .report },
@@ -525,27 +613,17 @@ const app_menu = [_]MenuItem{
     .{ .label = "Files", .action = .files },
     .{ .label = "Disks (GParted)", .action = .disks },
     .{ .label = "App Store", .action = .store },
+    .{ .label = "Camera", .action = .camera },
+    .{ .label = "Screenshot", .action = .screenshot },
     .{ .label = "Drivers", .action = .drivers },
     .{ .label = "Install Zig OS", .action = .install },
     .{ .label = "Update Zig OS", .action = .update },
+    .{ .label = "On-screen keyboard", .action = .osk },
     .{ .label = "Keyboard shortcuts", .action = .shortcuts },
     .{ .label = "Settings", .action = .settings },
     .{ .label = "Restart", .action = .restart },
     .{ .label = "Power off", .action = .poweroff },
 };
-const trash_menu = [_]MenuItem{
-    .{ .label = "Open Recycle Bin", .action = .trash },
-};
-const computer_menu = [_]MenuItem{
-    .{ .label = "Open My Computer", .action = .computer },
-};
-const desktop_menu = [_]MenuItem{
-    .{ .label = "Open Terminal", .action = .terminal },
-    .{ .label = "Open Firefox", .action = .firefox },
-    .{ .label = "Open Files", .action = .files },
-    .{ .label = "Change wallpaper", .action = .settings },
-};
-
 const sl_x0 = 136;
 const sl_x1 = menu_w - 26;
 
@@ -571,12 +649,12 @@ fn sliderSet(a: Action, x: f64) void {
         .bright_slider => hw.setBrightness(v),
         else => {},
     }
-    drawMenu(&S.dropdown, &dropdown_items, S.dropdown.x, S.dropdown.y);
+    drawMenu(&S.dropdown, dropdown_items, S.dropdown.x, S.dropdown.y);
 }
 
 fn openDropdown() void {
     hw.refreshVolume();
-    drawMenu(&S.dropdown, &dropdown_items, S.screen_w - menu_w - 10, 8 + status_h + 6);
+    drawMenu(&S.dropdown, dropdown_items, S.screen_w - menu_w - 10, 8 + status_h + 6);
     drawStatus();
 }
 
@@ -613,6 +691,7 @@ fn currentAppMenu() []const MenuItem {
     for (app_menu) |it| {
         if (it.action == .install and !live) continue;
         if (it.action == .update and !update) continue;
+        if (it.action == .drivers and !haveFile("/usr/bin/zigos-drivers")) continue;
         app_menu_buf[app_menu_len] = it;
         app_menu_len += 1;
     }
@@ -626,7 +705,7 @@ fn toggleAppMenu() void {
         const items = currentAppMenu();
         S.menu_items = items;
         const h: i32 = @as(i32, @intCast(items.len)) * row_h + 16;
-        const n: i32 = dock_items.len;
+        const n: i32 = @intCast(dock_n);
         const dw = n * dock_icon + (n + 1) * dock_gap;
         drawMenu(&S.menu, items, @divTrunc(S.screen_w - dw, 2), S.screen_h - dock_h - 10 - h - 8);
         apps.scan();
@@ -637,7 +716,7 @@ fn toggleAppMenu() void {
 
 // ------------------------------------------------------------------ on-screen indicator
 
-const OsdKind = enum { volume, brightness, airplane, mic, screenshot };
+const OsdKind = enum { volume, brightness, airplane, mic, screenshot, battery };
 
 fn showOsd(kind: OsdKind, level: ?f32, text: []const u8) void {
     const w: i32 = 300;
@@ -675,6 +754,7 @@ fn showOsd(kind: OsdKind, level: ?f32, text: []const u8) void {
             pb.canvas.roundRect(28, 12, 12, 22, 6, text_col);
             pb.canvas.line(ix, 38, ix, 44, 2.5, text_col);
         },
+        .battery => power.drawBattery(&pb.canvas, 20, 21),
         .screenshot => {
             pb.canvas.roundRect(18, 16, 32, 24, 5, text_col);
             pb.canvas.disc(ix, iy, 7, gfx.rgba(16, 18, 24, 255));
@@ -691,7 +771,7 @@ fn showOsd(kind: OsdKind, level: ?f32, text: []const u8) void {
     S.osd.show(S.ui_tree, pb, @divTrunc(S.screen_w - w, 2), S.screen_h - dock_h - 40 - h);
     if (S.osd_timer == null) S.osd_timer = c.wl_event_loop_add_timer(c.wl_display_get_event_loop(S.display), onOsd, null);
     _ = c.wl_event_source_timer_update(S.osd_timer, 1600);
-    if (S.dropdown.visible()) drawMenu(&S.dropdown, &dropdown_items, S.dropdown.x, S.dropdown.y);
+    if (S.dropdown.visible()) drawMenu(&S.dropdown, dropdown_items, S.dropdown.x, S.dropdown.y);
 }
 
 fn onOsd(_: ?*anyopaque) callconv(.c) c_int {
@@ -720,18 +800,19 @@ fn toggleAirplane() void {
 }
 
 fn screenshot() void {
-    var tt: c.time_t = c.time(null);
-    var tmv: c.struct_tm = undefined;
-    _ = c.localtime_r(&tt, &tmv);
-    var nb: [64]u8 = undefined;
-    const n = c.strftime(&nb, nb.len, "Screenshot %Y-%m-%d %H-%M-%S.png", &tmv);
-    var cb: [200:0]u8 = undefined;
-    const cmd = std.fmt.bufPrintZ(&cb, "mkdir -p \"$HOME/Pictures\" && grim \"$HOME/Pictures/{s}\"", .{nb[0..n]}) catch return;
-    // let the indicator/popups get out of the picture first
-    S.osd.hide();
-    S.tooltip.hide();
-    spawn(cmd);
+    shot.start(.full, 0);
+}
+pub fn showOsdShot() void {
     showOsd(.screenshot, null, "Saved to Pictures");
+}
+/// Screen box of the active window (for window screenshots), null if none.
+pub fn focusedWindowBox() ?[4]i32 {
+    const v = focusedView() orelse topView(null) orelse return null;
+    var geo: c.struct_wlr_box = undefined;
+    c.wlr_xdg_surface_get_geometry(v.toplevel.base, &geo);
+    const x = @max(0, v.x + geo.x);
+    const y = @max(0, v.y + geo.y);
+    return .{ x, y, @min(geo.width, S.screen_w - x), @min(geo.height, S.screen_h - y) };
 }
 
 // ------------------------------------------------------------------ keyboard shortcuts help
@@ -746,6 +827,8 @@ const shortcut_rows = [_][2][]const u8{
     .{ "Windows + E", "Files" },
     .{ "Ctrl + Alt + T", "Terminal" },
     .{ "Print Screen", "Screenshot into Pictures" },
+    .{ "Shift + Print Screen", "Screenshot of an area (drag)" },
+    .{ "Alt + Print Screen", "Screenshot of the window" },
     .{ "F11", "Full screen (in Firefox)" },
     .{ "Volume keys", "Louder, quieter, mute" },
     .{ "Brightness keys", "Brighter, dimmer" },
@@ -770,6 +853,7 @@ fn showHelp() void {
 }
 
 fn closePopups() void {
+    desktop.closeMenus();
     S.help.hide();
     bt.close();
     drivers.close();
@@ -787,6 +871,17 @@ fn closePopups() void {
 }
 
 fn drawWallpaper() void {
+    if (desktop.wallpaperPath()) |wp| user: {
+        const f = std.fs.openFileAbsolute(wp, .{}) catch break :user;
+        defer f.close();
+        const w = desktop.cfg.wp_w;
+        const h = desktop.cfg.wp_h;
+        if ((f.getEndPos() catch 0) != @as(u64, @intCast(w * h * 4))) break :user;
+        const pb = newPixBuf(w, h) catch break :user;
+        _ = f.readAll(std.mem.sliceAsBytes(pb.canvas.px)) catch {};
+        showWallpaper(pb);
+        return;
+    }
     // 1366x768 (Stream build) or 1920x1080 (universal build) raw BGRA; scaled to the screen.
     const f = std.fs.openFileAbsolute("/usr/share/zigos/wallpaper.bgra", .{}) catch {
         const pb = newPixBuf(1366, 768) catch return;
@@ -815,21 +910,12 @@ fn showWallpaper(pb: *PixBuf) void {
 // Art can be swapped without rebuilding: /usr/share/zigos/icons/<name>.bgra (64x64 BGRA,
 // made from a PNG at ISO build time). Without a file, a drawn placeholder is used.
 
-const desk_cell_w = 132;
-const desk_cell_h = 100;
-const desk_icon = 64;
-const DeskIcon = struct { label: []const u8, action: Action };
-const desk_items = [_]DeskIcon{
-    .{ .label = "My Computer", .action = .computer },
-    .{ .label = "Recycle Bin", .action = .trash },
-};
-
 fn trashPath(buf: []u8) []const u8 {
     const home = std.posix.getenv("HOME") orelse "/root";
     return std.fmt.bufPrint(buf, "{s}/.local/share/Trash/files", .{home}) catch "/root/.local/share/Trash/files";
 }
 
-fn trashFull() bool {
+pub fn trashFull() bool {
     var b: [256]u8 = undefined;
     var d = std.fs.openDirAbsolute(trashPath(&b), .{ .iterate = true }) catch return false;
     defer d.close();
@@ -837,84 +923,10 @@ fn trashFull() bool {
     return (it.next() catch null) != null;
 }
 
-fn blitIconFile(cv: *gfx.Canvas, name: []const u8, x: i32, y: i32) bool {
-    var pb: [128]u8 = undefined;
-    const path = std.fmt.bufPrint(&pb, "/usr/share/zigos/icons/{s}.bgra", .{name}) catch return false;
-    const f = std.fs.openFileAbsolute(path, .{}) catch return false;
-    defer f.close();
-    var px: [desk_icon * desk_icon * 4]u8 = undefined;
-    const n = f.readAll(&px) catch return false;
-    if (n != px.len) return false;
-    var yy: i32 = 0;
-    while (yy < desk_icon) : (yy += 1) {
-        var xx: i32 = 0;
-        while (xx < desk_icon) : (xx += 1) {
-            const o: usize = @intCast((yy * desk_icon + xx) * 4);
-            const a = px[o + 3];
-            if (a == 0) continue;
-            cv.blend(x + xx, y + yy, gfx.rgba(px[o + 2], px[o + 1], px[o], 255), a);
-        }
-    }
-    return true;
-}
-
-fn drawComputer(cv: *gfx.Canvas, x: i32, y: i32) void {
-    if (blitIconFile(cv, "computer", x, y)) return;
-    cv.roundRect(x + 6, y + 8, 52, 36, 5, gfx.rgba(60, 64, 80, 255));
-    cv.roundRect(x + 10, y + 12, 44, 28, 3, gfx.rgba(90, 170, 240, 255));
-    cv.rect(x + 28, y + 44, 8, 6, gfx.rgba(60, 64, 80, 255));
-    cv.roundRect(x + 16, y + 50, 32, 5, 2, gfx.rgba(60, 64, 80, 255));
-}
-
-fn drawBin(cv: *gfx.Canvas, x: i32, y: i32, full: bool) void {
-    if (blitIconFile(cv, if (full) "trash-full" else "trash-empty", x, y)) return;
-    const body = gfx.rgba(200, 205, 215, 255);
-    cv.roundRect(x + 14, y + 10, 36, 6, 3, body);
-    cv.roundRect(x + 27, y + 6, 10, 6, 2, body);
-    cv.roundRect(x + 17, y + 18, 30, 38, 5, body);
-    var k: i32 = 0;
-    while (k < 3) : (k += 1) cv.rect(x + 24 + k * 7, y + 24, 2, 26, gfx.rgba(130, 135, 150, 255));
-    if (full) {
-        cv.disc(@floatFromInt(x + 26), @floatFromInt(y + 8), 5, gfx.rgba(250, 230, 150, 255));
-        cv.disc(@floatFromInt(x + 36), @floatFromInt(y + 6), 4, gfx.rgba(240, 240, 245, 255));
-    }
-}
-
-fn drawDeskIcons() void {
-    const h: i32 = desk_items.len * desk_cell_h;
-    const pb = newPixBuf(desk_cell_w, h) catch return;
-    for (desk_items, 0..) |it, i| {
-        const yy: i32 = @as(i32, @intCast(i)) * desk_cell_h;
-        if (S.desk_sel == @as(i32, @intCast(i))) {
-            pb.canvas.roundRect(2, yy + 2, desk_cell_w - 4, desk_cell_h - 4, 12, gfx.rgba(90, 150, 255, 110));
-        } else if (S.desk_hover == @as(i32, @intCast(i))) {
-            pb.canvas.roundRect(2, yy + 2, desk_cell_w - 4, desk_cell_h - 4, 12, gfx.rgba(255, 255, 255, 55));
-        }
-        const ix = @divTrunc(desk_cell_w - desk_icon, 2);
-        switch (it.action) {
-            .computer => drawComputer(&pb.canvas, ix, yy + 6),
-            else => drawBin(&pb.canvas, ix, yy + 6, trashFull()),
-        }
-        const tw = font.small.textWidth(it.label);
-        const tx = @divTrunc(desk_cell_w - tw, 2);
-        const ty = yy + desk_icon + 10;
-        // label with a soft shadow so it reads on any wallpaper
-        pb.canvas.roundRect(tx - 5, ty - 2, tw + 10, font.small.h + 4, 6, gfx.rgba(0, 0, 0, 110));
-        font.small.draw(&pb.canvas, tx, ty, it.label, text_col);
-    }
-    S.desk_icons.show(S.bg_tree, pb, 16, 16);
-}
-
-fn deskIconAt(x: f64, y: f64) i32 {
-    if (!S.desk_icons.hit(x, y)) return -1;
-    if (viewAt(x, y, null, null, null) != null) return -1;
-    const r: i32 = @divTrunc(@as(i32, @intFromFloat(y)) - S.desk_icons.y, desk_cell_h);
-    return if (r >= 0 and r < desk_items.len) r else -1;
-}
 
 fn layoutUi() void {
     drawWallpaper();
-    drawDeskIcons();
+    desktop.draw();
     drawDock();
     drawStatus();
 }
@@ -952,6 +964,8 @@ fn appMatches(a: Action, app_id: []const u8) bool {
         .zweb => std.ascii.indexOfIgnoreCase(app_id, "zweb") != null,
         .disks => std.ascii.indexOfIgnoreCase(app_id, "gparted") != null,
         .store => std.ascii.indexOfIgnoreCase(app_id, "zstore") != null,
+        .settings => std.ascii.indexOfIgnoreCase(app_id, "zsettings") != null,
+        .camera => std.ascii.indexOfIgnoreCase(app_id, "zcamera") != null,
         else => false,
     };
 }
@@ -1021,7 +1035,10 @@ fn run(a: Action) void {
         .store => launchOnce(.store, "/usr/bin/zstore"),
         .disks => launchOnce(.disks, "zoo /usr/bin/zmount gparted"),
         .install => spawn("foot -e sh -c 'zoo /usr/sbin/zigos-install; echo; echo Done. Close this window.; sh'"),
-        .update => spawn("foot -e sh -c 'zoo /usr/sbin/zigos-install --update; echo; echo Done. Close this window.; sh'"),
+        .update => if (isLive())
+            spawn("foot -T 'Update Zig OS' -e sh -c 'zoo /usr/sbin/zigos-install --update; echo; echo Done. Close this window.; sh'")
+        else
+            spawn("foot -T 'Update Zig OS' -e sh -c 'zoo zigos-update install; echo; echo You can close this window.; sh'"),
         .vol_up, .vol_down => {
             hw.stepVolume(a == .vol_up);
             volumeOsd();
@@ -1035,8 +1052,11 @@ fn run(a: Action) void {
         .shortcuts => showHelp(),
         .bluetooth => bt.open(),
         .drivers => drivers.open(),
+        .osk => osk.toggle(),
+        .screenshot => shot.open(),
+        .camera => launchOnce(.camera, "/usr/bin/zcamera"),
         .files => if (haveFile("/usr/bin/zfiles")) launchOnce(.files, "/usr/bin/zfiles") else spawn("foot -e sh -c 'echo The file manager comes in the next build. Shell for now:; ls -l ~; sh'"),
-        .settings => spawn("foot -e sh -c 'echo Settings are coming soon.; sh'"),
+        .settings => launchOnce(.settings, "/usr/bin/zsettings"),
         .wifi => wifi.open(),
         .report => wifi.saveReport(),
         .computer => if (!isLaunching(.files)) {
@@ -1067,6 +1087,8 @@ fn run(a: Action) void {
 /// Returns true when the click was on our own UI.
 fn uiClick(x: f64, y: f64, button: u32) bool {
     S.tooltip.hide();
+    if (osk.click(x, y)) return true;
+    if (shot.click(x, y)) return true;
     if (S.help.visible()) {
         S.help.hide();
         return true;
@@ -1074,28 +1096,8 @@ fn uiClick(x: f64, y: f64, button: u32) bool {
     if (wifi.click(x, y)) return true;
     if (bt.click(x, y)) return true;
     if (drivers.click(x, y)) return true;
-    const di = deskIconAt(x, y);
-    if (di >= 0 and !S.menu.visible() and !S.dropdown.visible()) {
-        const now = std.time.milliTimestamp();
-        if (button == c.BTN_LEFT and S.desk_sel == di and now - S.desk_last_click < 500) {
-            S.desk_sel = -1;
-            drawDeskIcons();
-            run(desk_items[@intCast(di)].action);
-        } else {
-            S.desk_sel = di;
-            S.desk_last_click = now;
-            drawDeskIcons();
-            if (button == c.BTN_RIGHT) {
-                S.menu_items = if (desk_items[@intCast(di)].action == .trash) &trash_menu else &computer_menu;
-                drawMenu(&S.menu, S.menu_items, @intFromFloat(x), @intFromFloat(y));
-            }
-        }
-        return true;
-    }
-    if (S.desk_sel >= 0) {
-        S.desk_sel = -1;
-        drawDeskIcons();
-    }
+    if (desktop.clickOverlay(x, y, button)) return true;
+    if (!S.menu.visible() and !S.dropdown.visible() and viewAt(x, y, null, null, null) == null and desktop.clickIcon(x, y, button)) return true;
     if (S.apps_panel.hit(x, y)) {
         const r = appsRowAt(y);
         if (r >= 0) launchStoreApp(@intCast(r));
@@ -1118,12 +1120,12 @@ fn uiClick(x: f64, y: f64, button: u32) bool {
                     sliderSet(a, x);
                 } else if (a == .vol_slider) {
                     hw.toggleMute();
-                    drawMenu(&S.dropdown, &dropdown_items, S.dropdown.x, S.dropdown.y);
+                    drawMenu(&S.dropdown, dropdown_items, S.dropdown.x, S.dropdown.y);
                 }
             },
             .airplane => {
                 hw.setAirplane(!hw.airplaneOn());
-                drawMenu(&S.dropdown, &dropdown_items, S.dropdown.x, S.dropdown.y);
+                drawMenu(&S.dropdown, dropdown_items, S.dropdown.x, S.dropdown.y);
                 drawStatus();
             },
             .none => {},
@@ -1140,6 +1142,11 @@ fn uiClick(x: f64, y: f64, button: u32) bool {
             if (!was_open) wifi.open();
             return true;
         }
+        if (power.hasBattery() and lx >= status_w - 92 - bat_w and lx < status_w - 88 and lx < status_w - 82) { // battery opens Power settings
+            closePopups();
+            spawn("/usr/bin/zsettings --page power");
+            return true;
+        }
         if (lx >= status_w - 44) { // the Bluetooth icon opens the device list
             const was_open = bt.visible();
             closePopups();
@@ -1154,20 +1161,14 @@ fn uiClick(x: f64, y: f64, button: u32) bool {
     if (S.dock.hit(x, y)) {
         const rel: i32 = @as(i32, @intFromFloat(x)) - S.dock.x - dock_gap / 2;
         const i: usize = @intCast(@max(0, @divTrunc(rel, dock_icon + dock_gap)));
-        if (i < dock_items.len) {
-            const a = dock_items[i];
-            if (a == .settings) { // the grid button opens the app menu
-                toggleAppMenu();
-            } else run(a);
-        }
+        if (i < dock_n) dockClick(i);
         return true;
     }
     // Anywhere else closes popups; right-click on the bare desktop opens its menu.
     const had_popup = S.menu.visible() or S.dropdown.visible() or wifi.visible() or bt.visible() or drivers.visible();
     closePopups();
     if (button == c.BTN_RIGHT and viewAt(x, y, null, null, null) == null) {
-        S.menu_items = &desktop_menu;
-        drawMenu(&S.menu, &desktop_menu, @intFromFloat(x), @intFromFloat(y));
+        desktop.clickBare(x, y);
         return true;
     }
     return had_popup and viewAt(x, y, null, null, null) == null;
@@ -1175,7 +1176,7 @@ fn uiClick(x: f64, y: f64, button: u32) bool {
 
 fn onClock(_: ?*anyopaque) callconv(.c) c_int {
     drawStatus();
-    drawDeskIcons();
+    desktop.draw();
     _ = c.wl_event_source_timer_update(S.clock_timer, 15000);
     return 0;
 }
@@ -1202,6 +1203,11 @@ fn viewAt(lx: f64, ly: f64, surface: ?*?*c.struct_wlr_surface, sx: ?*f64, sy: ?*
 
 fn focusView(view: *View, surface: *c.struct_wlr_surface) void {
     if (!S.view_tree.node.enabled) c.wlr_scene_node_set_enabled(&S.view_tree.node, true);
+    if (view.minimized) {
+        view.minimized = false;
+        c.wlr_scene_node_set_enabled(&view.tree.node, true);
+        drawDock();
+    }
     if (!S.switching) {
         view.z = S.z_next;
         S.z_next += 1;
@@ -1249,6 +1255,11 @@ fn viewMap(l: [*c]c.struct_wl_listener, _: ?*anyopaque) callconv(.c) void {
 fn viewUnmap(l: [*c]c.struct_wl_listener, _: ?*anyopaque) callconv(.c) void {
     const view: *View = @fieldParentPtr("unmap", @as(*c.struct_wl_listener, @ptrCast(l)));
     view.mapped = false;
+    if (view.minimized) {
+        view.minimized = false;
+        c.wlr_scene_node_set_enabled(&view.tree.node, true);
+    }
+    defer drawDock();
     if (S.grab_view == view) {
         S.grab = .none;
         S.grab_view = null;
@@ -1265,7 +1276,7 @@ fn viewUnmap(l: [*c]c.struct_wl_listener, _: ?*anyopaque) callconv(.c) void {
 fn topView(skip: ?*View) ?*View {
     var best: ?*View = null;
     for (S.views) |slot| if (slot) |v| {
-        if (v == skip or !v.mapped) continue;
+        if (v == skip or !v.mapped or v.minimized) continue;
         if (best == null or v.z > best.?.z) best = v;
     };
     return best;
@@ -1383,6 +1394,27 @@ fn newXdgSurface(_: [*c]c.struct_wl_listener, data: ?*anyopaque) callconv(.c) vo
     listen(&view.toplevel.events.request_resize, &view.request_resize, viewRequestResize);
     listen(&view.toplevel.events.request_maximize, &view.request_maximize, viewRequestMaximize);
     listen(&view.toplevel.events.request_fullscreen, &view.request_fullscreen, viewRequestFullscreen);
+    listen(&view.toplevel.events.request_minimize, &view.request_minimize, viewRequestMinimize);
+}
+
+fn viewRequestMinimize(l: [*c]c.struct_wl_listener, _: ?*anyopaque) callconv(.c) void {
+    const view: *View = @fieldParentPtr("request_minimize", @as(*c.struct_wl_listener, @ptrCast(l)));
+    minimize(view);
+}
+
+/// Hide a window; its dock icon (or Alt+Tab) brings it back.
+pub fn minimize(view: *View) void {
+    if (!view.mapped or view.minimized) return;
+    view.minimized = true;
+    c.wlr_scene_node_set_enabled(&view.tree.node, false);
+    if (S.seat.keyboard_state.focused_surface == view.toplevel.base.*.surface) {
+        _ = c.wlr_xdg_toplevel_set_activated(view.toplevel, false);
+        if (topView(view)) |next| focusView(next, next.toplevel.base.*.surface) else {
+            c.wlr_seat_keyboard_clear_focus(S.seat);
+        }
+    }
+    updateChrome();
+    drawDock();
 }
 
 // ------------------------------------------------------------------ outputs
@@ -1403,6 +1435,9 @@ fn outputFrame(l: [*c]c.struct_wl_listener, _: ?*anyopaque) callconv(.c) void {
 }
 fn outputDestroy(l: [*c]c.struct_wl_listener, _: ?*anyopaque) callconv(.c) void {
     const out: *Output = @fieldParentPtr("destroy", @as(*c.struct_wl_listener, @ptrCast(l)));
+    for (&S.outputs) |*slot| if (slot.* == out.wlr) {
+        slot.* = null;
+    };
     c.wl_list_remove(&out.frame.link);
     c.wl_list_remove(&out.destroy.link);
     alloc.destroy(out);
@@ -1420,6 +1455,10 @@ fn newOutput(_: [*c]c.struct_wl_listener, data: ?*anyopaque) callconv(.c) void {
 
     const out = alloc.create(Output) catch return;
     out.* = .{ .wlr = wo };
+    for (&S.outputs) |*slot| if (slot.* == null) {
+        slot.* = wo;
+        break;
+    };
     listen(&wo.events.frame, &out.frame, outputFrame);
     listen(&wo.events.destroy, &out.destroy, outputDestroy);
 
@@ -1469,7 +1508,9 @@ fn compositorKey(sym: c.xkb_keysym_t, mods: u32) bool {
         c.XKB_KEY_XF86MonBrightnessUp => brightnessKey(true),
         c.XKB_KEY_XF86MonBrightnessDown => brightnessKey(false),
         c.XKB_KEY_XF86RFKill, c.XKB_KEY_XF86WLAN => toggleAirplane(),
-        c.XKB_KEY_Print => screenshot(),
+        c.XKB_KEY_Print => {
+            if (mods & c.WLR_MODIFIER_SHIFT != 0) shot.start(.area, 0) else if (alt) shot.start(.window, 0) else screenshot();
+        },
         else => {
             if (alt and (sym == c.XKB_KEY_Tab or sym == c.XKB_KEY_ISO_Left_Tab)) {
                 switchWindows(sym == c.XKB_KEY_ISO_Left_Tab or mods & c.WLR_MODIFIER_SHIFT != 0);
@@ -1478,9 +1519,12 @@ fn compositorKey(sym: c.xkb_keysym_t, mods: u32) bool {
             if (logo) {
                 switch (sym) {
                     c.XKB_KEY_e, c.XKB_KEY_E => run(.files),
+                    c.XKB_KEY_s, c.XKB_KEY_S => if (mods & c.WLR_MODIFIER_SHIFT != 0) shot.start(.area, 0) else return false,
                     c.XKB_KEY_d, c.XKB_KEY_D => showDesktop(),
                     c.XKB_KEY_Up => if (focusedView()) |v| setMaximized(v, true),
-                    c.XKB_KEY_Down => if (focusedView()) |v| setMaximized(v, false),
+                    c.XKB_KEY_Down => if (focusedView()) |v| {
+                        if (v.maximized) setMaximized(v, false) else minimize(v);
+                    },
                     c.XKB_KEY_slash, c.XKB_KEY_question => {
                         closePopups();
                         showHelp();
@@ -1561,7 +1605,15 @@ fn showDesktop() void {
 fn kbKey(l: [*c]c.struct_wl_listener, data: ?*anyopaque) callconv(.c) void {
     const kb: *Keyboard = @fieldParentPtr("key", @as(*c.struct_wl_listener, @ptrCast(l)));
     const ev: *c.struct_wlr_keyboard_key_event = @ptrCast(@alignCast(data));
+    power.activity();
     var handled = false;
+    if (desktop.wantsKeys()) { // rename box has the keyboard
+        if (ev.state == c.WL_KEYBOARD_KEY_STATE_PRESSED) {
+            const sym = c.xkb_state_key_get_one_sym(kb.wlr.xkb_state, ev.keycode + 8);
+            desktop.key(kb.wlr, ev.keycode, sym);
+        }
+        return;
+    }
     if (wifi.wantsKeys()) { // password box has the keyboard
         if (ev.state == c.WL_KEYBOARD_KEY_STATE_PRESSED) {
             const sym = c.xkb_state_key_get_one_sym(kb.wlr.xkb_state, ev.keycode + 8);
@@ -1570,6 +1622,10 @@ fn kbKey(l: [*c]c.struct_wl_listener, data: ?*anyopaque) callconv(.c) void {
         return;
     }
     const sym0 = c.xkb_state_key_get_one_sym(kb.wlr.xkb_state, ev.keycode + 8);
+    if (shot.isSelecting()) {
+        if (ev.state == c.WL_KEYBOARD_KEY_STATE_PRESSED and sym0 == c.XKB_KEY_Escape) shot.cancel();
+        return;
+    }
     const is_super = sym0 == c.XKB_KEY_Super_L or sym0 == c.XKB_KEY_Super_R;
     if (ev.state == c.WL_KEYBOARD_KEY_STATE_RELEASED) {
         if (is_super and S.super_tap) toggleAppMenu();
@@ -1618,6 +1674,11 @@ fn newInput(_: [*c]c.struct_wl_listener, data: ?*anyopaque) callconv(.c) void {
             c.wlr_seat_set_keyboard(S.seat, wk);
             S.have_keyboard = true;
         },
+        c.WLR_INPUT_DEVICE_SWITCH => {
+            const sw = c.wlr_switch_from_input_device(dev);
+            const lis = alloc.create(c.struct_wl_listener) catch return;
+            listen(&sw.*.events.toggle, lis, switchToggle);
+        },
         c.WLR_INPUT_DEVICE_POINTER => {
             setupTouchpad(dev);
             c.wlr_cursor_attach_input_device(S.cursor, dev);
@@ -1627,6 +1688,11 @@ fn newInput(_: [*c]c.struct_wl_listener, data: ?*anyopaque) callconv(.c) void {
     var caps: u32 = c.WL_SEAT_CAPABILITY_POINTER;
     if (S.have_keyboard) caps |= c.WL_SEAT_CAPABILITY_KEYBOARD;
     c.wlr_seat_set_capabilities(S.seat, caps);
+}
+
+fn switchToggle(_: [*c]c.struct_wl_listener, data: ?*anyopaque) callconv(.c) void {
+    const ev: *c.struct_wlr_switch_toggle_event = @ptrCast(@alignCast(data));
+    if (ev.switch_type == c.WLR_SWITCH_TYPE_LID) power.lid(ev.switch_state == c.WLR_SWITCH_STATE_ON);
 }
 
 /// Touchpads: tap to click (one finger = left, two = right, three = middle),
@@ -1670,19 +1736,17 @@ fn updateHover(x: f64, y: f64) void {
     } else if (S.dock.hit(x, y)) {
         const rel: i32 = @as(i32, @intFromFloat(x)) - S.dock.x - dock_gap / 2;
         const i = @divTrunc(rel, dock_icon + dock_gap);
-        if (i >= 0 and i < dock_items.len) hd = i;
+        if (i >= 0 and i < dock_n) hd = i;
     } else if (S.status.hit(x, y)) {
         const lx: i32 = @as(i32, @intFromFloat(x)) - S.status.x;
-        hs = if (lx >= status_w - 82 and lx < status_w - 44) 1 else if (lx >= status_w - 44) 2 else 0;
+        hs = if (lx >= status_w - 82 and lx < status_w - 44) 1 else if (lx >= status_w - 44) 2 else if (power.hasBattery() and lx >= status_w - 92 - bat_w and lx < status_w - 88) 3 else 0;
     }
     wifi.hover(x, y);
     bt.hover(x, y);
     drivers.hover(x, y);
-    const dh = deskIconAt(x, y);
-    if (dh != S.desk_hover) {
-        S.desk_hover = dh;
-        drawDeskIcons();
-    }
+    desktop.hover(x, y);
+    osk.hover(x, y);
+    shot.hover(x, y);
     const changed_tip = hd != S.hover_dock or hs != S.hover_status;
     if (hd != S.hover_dock) {
         S.hover_dock = hd;
@@ -1698,7 +1762,7 @@ fn updateHover(x: f64, y: f64) void {
     }
     if (hdd != S.hover_dropdown) {
         S.hover_dropdown = hdd;
-        if (S.dropdown.visible()) drawMenu(&S.dropdown, &dropdown_items, S.dropdown.x, S.dropdown.y);
+        if (S.dropdown.visible()) drawMenu(&S.dropdown, dropdown_items, S.dropdown.x, S.dropdown.y);
     }
     if (hs != S.hover_status) {
         S.hover_status = hs;
@@ -1719,8 +1783,9 @@ fn onTip(_: ?*anyopaque) callconv(.c) c_int {
     var cx: i32 = 0;
     var below = false;
     if (S.hover_dock >= 0 and !S.menu.visible()) {
-        const a = dock_items[@intCast(S.hover_dock)];
-        text = switch (a) {
+        const ent = dock_ents[@intCast(S.hover_dock)];
+        const a = ent.action;
+        text = if (ent.view) |v| viewTitle(v) else switch (a) {
             .settings => "Apps",
             .terminal => "Terminal",
             .firefox => if (isLaunching(.firefox)) "Firefox is starting..." else "Firefox web browser",
@@ -1739,6 +1804,10 @@ fn onTip(_: ?*anyopaque) callconv(.c) c_int {
                 const n = c.strftime(&buf, buf.len, "%A, %B %-d", &tmv);
                 text = buf[0..n];
                 cx = S.status.x + 60;
+            },
+            3 => {
+                text = power.batteryText(&buf);
+                cx = S.status.x + status_w - 92 - @divTrunc(bat_w, 2);
             },
             1 => {
                 text = if (wifiUp()) "Wi-Fi: connected. Click to change" else "Wi-Fi: not connected. Click to connect";
@@ -1763,6 +1832,10 @@ fn onTip(_: ?*anyopaque) callconv(.c) c_int {
 }
 
 fn processMotion(time: u32) void {
+    if (shot.isSelecting()) {
+        shot.motion(S.cursor.x, S.cursor.y);
+        return;
+    }
     if (S.slider_drag != .none) {
         sliderSet(S.slider_drag, S.cursor.x);
         return;
@@ -1823,16 +1896,23 @@ fn processMotion(time: u32) void {
 
 fn cursorMotion(_: [*c]c.struct_wl_listener, data: ?*anyopaque) callconv(.c) void {
     const ev: *c.struct_wlr_pointer_motion_event = @ptrCast(@alignCast(data));
+    power.activity();
     c.wlr_cursor_move(S.cursor, &ev.pointer.*.base, ev.delta_x, ev.delta_y);
     processMotion(ev.time_msec);
 }
 fn cursorMotionAbs(_: [*c]c.struct_wl_listener, data: ?*anyopaque) callconv(.c) void {
     const ev: *c.struct_wlr_pointer_motion_absolute_event = @ptrCast(@alignCast(data));
+    power.activity();
     c.wlr_cursor_warp_absolute(S.cursor, &ev.pointer.*.base, ev.x, ev.y);
     processMotion(ev.time_msec);
 }
 fn cursorButton(_: [*c]c.struct_wl_listener, data: ?*anyopaque) callconv(.c) void {
     const ev: *c.struct_wlr_pointer_button_event = @ptrCast(@alignCast(data));
+    power.activity();
+    if (shot.isSelecting()) {
+        if (ev.state == c.WLR_BUTTON_PRESSED) shot.press(S.cursor.x, S.cursor.y) else shot.release(S.cursor.x, S.cursor.y);
+        return;
+    }
     if (ev.state == c.WLR_BUTTON_RELEASED) {
         if (S.slider_drag != .none) {
             S.slider_drag = .none;
@@ -1874,6 +1954,7 @@ fn cursorButton(_: [*c]c.struct_wl_listener, data: ?*anyopaque) callconv(.c) voi
 }
 fn cursorAxis(_: [*c]c.struct_wl_listener, data: ?*anyopaque) callconv(.c) void {
     const ev: *c.struct_wlr_pointer_axis_event = @ptrCast(@alignCast(data));
+    power.activity();
     c.wlr_seat_pointer_notify_axis(S.seat, ev.time_msec, ev.orientation, ev.delta, ev.delta_discrete, ev.source);
 }
 fn cursorFrame(_: [*c]c.struct_wl_listener, _: ?*anyopaque) callconv(.c) void {
@@ -2017,6 +2098,7 @@ pub fn main() !void {
     font.big = gfx.Font.load(@embedFile("font28.psf"));
 
     S.display = c.wl_display_create() orelse return error.NoDisplay;
+    desktop.init();
     S.backend = c.wlr_backend_autocreate(S.display, &S.session) orelse return error.NoBackend;
     S.renderer = c.wlr_renderer_autocreate(S.backend) orelse return error.NoRenderer;
     _ = c.wlr_renderer_init_wl_display(S.renderer, S.display);
@@ -2068,6 +2150,9 @@ pub fn main() !void {
         spawn("/usr/bin/dbus-update-activation-environment WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE");
     c.wlr_cursor_set_xcursor(S.cursor, S.xcursor, "default");
 
+    power.init();
+    initDropdown();
+    drawStatus();
     S.clock_timer = c.wl_event_loop_add_timer(c.wl_display_get_event_loop(S.display), onClock, null);
     _ = c.wl_event_source_timer_update(S.clock_timer, 15000);
 
@@ -2076,4 +2161,36 @@ pub fn main() !void {
     c.wl_display_run(S.display);
     c.wl_display_destroy_clients(S.display);
     c.wl_display_destroy(S.display);
+}
+
+// ------------------------------------------------------------------ helpers for desktop.zig
+pub fn viewAtPublic(x: f64, y: f64) bool {
+    return viewAt(x, y, null, null, null) != null;
+}
+pub fn closePopupsPublic() void {
+    closePopups();
+}
+pub fn runPublic(a: Action) void {
+    run(a);
+}
+pub fn spawnPublic(cmd: [:0]const u8) void {
+    spawn(cmd);
+}
+pub fn trashPathPublic(buf: []u8) []const u8 {
+    return trashPath(buf);
+}
+pub fn drawWallpaperPublic() void {
+    drawWallpaper();
+}
+pub fn addKeyboard(dev: *c.struct_wlr_input_device) void {
+    newInput(null, dev);
+}
+pub fn showOsdText(text: []const u8) void {
+    showOsd(.battery, null, text);
+}
+pub fn anyFullscreen() bool {
+    for (S.views) |slot| if (slot) |v| {
+        if (v.mapped and v.fullscreen and !v.minimized) return true;
+    };
+    return false;
 }
