@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=ZWeb Browser
+GenericName=Web Browser
+Comment=Light web browser for Zig OS (WebKit)
+Exec=/usr/bin/zweb %U
+Icon=/usr/share/icons/zigos/zweb.png
+Categories=Network;WebBrowser;
+MimeType=text/html;x-scheme-handler/http;x-scheme-handler/https;
+StartupNotify=false
+X-ZigOS-Dock=false

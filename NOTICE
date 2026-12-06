@@ -1,0 +1,41 @@
+Zig OS
+Copyright (C) 2026 Wolf (github.com/Wolf-G88)
+
+1. THE CODE
+The source code in this repository is free software, licensed under the
+GNU General Public License, version 3 (see LICENSE). You may use, study,
+change and share it under those terms.
+
+2. THE NAME, LOGO AND ARTWORK ARE NOT COVERED BY THE GPL
+The following belong to Wolf and are NOT licensed under the GPL:
+  - the name "Zig OS" when used as the name of an operating system or
+    distribution, and its logo (the wolf logo / "Zig OS" lettering);
+  - all artwork in the art/ folder and any copy of it inside a build
+    (wallpaper, "My PC" wolf icon, wolf recycle bins, Settings background,
+    logo and splash images).
+The artwork is (c) Wolf, all rights reserved. You may view it and you may
+redistribute OFFICIAL, unmodified Zig OS releases that contain it. Any
+other use (copying it into other projects, editing it, selling it) needs
+Wolf's written permission.
+
+3. FORKS AND MODIFIED VERSIONS
+You are welcome to fork and change the code under the GPL. But if you
+distribute a modified version, you must:
+  - give it a different name (not "Zig OS" or a confusingly similar
+    name), and
+  - remove or replace the logo and Wolf's artwork,
+unless Wolf has given you permission. You may still say truthfully that
+your project is "based on Zig OS". This works the same way as the
+trademark policies of Debian and Mozilla Firefox.
+
+Rebuilding the unmodified source only to test it, or for your own
+personal use, is fine.
+
+4. THIRD-PARTY SOFTWARE
+Zig OS images include software made by others (the Linux kernel, Firefox,
+Mesa, BlueZ, GTK, fonts, firmware and more). Each part keeps its own
+license and its own trademarks. See THIRD-PARTY.md.
+
+5. CONTACT
+For permission requests, open an issue on
+https://github.com/Wolf-G88/Zig-OS or contact Wolf through GitHub.
