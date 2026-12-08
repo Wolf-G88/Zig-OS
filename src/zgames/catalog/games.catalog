@@ -1,0 +1,172 @@
+# Zig OS Game Store catalog
+#
+# The store shows exactly what is listed here and nothing else: this file is what keeps
+# the store strictly about gaming. Format: see src/zgames/README.md ("Catalog format").
+
+[store]
+format = 1
+name = Game Store
+updated = 2026-12-08
+
+# ---------------------------------------------------------------- tabs (in this order)
+
+[tab setup]
+title = Setup
+summary = Get your graphics card ready for games.
+
+[tab apps]
+title = Apps
+summary = Game stores, launchers and chat.
+
+[tab emulators]
+title = Emulators
+summary = Classic consoles, PS1 and older. Bring your own BIOS files and games.
+
+[tab capture]
+title = Capture
+summary = Record, stream and clean up your microphone.
+
+[tab news]
+title = News
+summary = New releases, upcoming games, betas and playtests.
+
+# ---------------------------------------------------------------- Setup
+
+[action gpu]
+tab = setup
+title = Set up my GPU
+summary = Finds your graphics card and installs the right driver: NVIDIA's driver for NVIDIA cards, Mesa for AMD and Intel.
+run = /opt/zigos-games/bin/zigos-gpu setup
+detect = /opt/zigos-games/bin/zigos-gpu detect
+admin = yes
+
+# ---------------------------------------------------------------- Apps
+
+[flatpak com.valvesoftware.Steam]
+tab = apps
+title = Steam
+summary = Valve's game store and launcher, with Proton for Windows games.
+needs = gpu
+
+[flatpak com.discordapp.Discord]
+tab = apps
+title = Discord
+summary = Voice, video and text chat for gamers.
+
+[flatpak net.davidotek.pupgui2]
+tab = apps
+title = ProtonUp-Qt
+summary = Installs and updates Proton-GE for Steam, Lutris and Heroic.
+pairs-with = com.valvesoftware.Steam
+
+[flatpak net.lutris.Lutris]
+tab = apps
+title = Lutris
+summary = One library for games from GOG, Epic, Ubisoft, EA, Battle.net and more.
+needs = gpu
+
+[flatpak com.heroicgameslauncher.hgl]
+tab = apps
+title = Heroic Games Launcher
+summary = Play your Epic, GOG and Amazon Prime games.
+needs = gpu
+
+# ---------------------------------------------------------------- Emulators (PS1 and older)
+
+[flatpak org.duckstation.DuckStation]
+tab = emulators
+title = DuckStation
+system = PlayStation (PS1)
+summary = Fast, accurate PlayStation emulator.
+bring = PS1 BIOS file and your own game discs or images
+
+[flatpak com.github.Rosalie241.RMG]
+tab = emulators
+title = Rosalie's Mupen GUI
+system = Nintendo 64
+summary = Mupen64Plus with an easy setup window.
+bring = your own N64 games
+
+[flatpak com.snes9x.Snes9x]
+tab = emulators
+title = Snes9x
+system = Super Nintendo (SNES)
+summary = Light, fast SNES emulator; runs well on older laptops.
+bring = your own SNES games
+
+[flatpak dev.bsnes.bsnes]
+tab = emulators
+title = bsnes
+system = Super Nintendo (SNES)
+summary = Very accurate SNES emulator; needs a faster computer than Snes9x.
+bring = your own SNES games
+
+[flatpak io.github.punesemu.puNES]
+tab = emulators
+title = puNES
+system = Nintendo (NES)
+summary = Accurate NES and Famicom emulator.
+bring = your own NES games
+# Mesen is not on Flathub; puNES fills the NES slot until it is
+
+[flatpak com.retrodev.blastem]
+tab = emulators
+title = BlastEm
+system = Sega Genesis / Mega Drive
+summary = Very accurate Genesis / Mega Drive emulator.
+bring = your own Genesis games
+# Genesis Plus GX only exists as a RetroArch core, not as its own Flathub app
+
+[flatpak io.mgba.mGBA]
+tab = emulators
+title = mGBA
+system = Game Boy, Game Boy Color, Game Boy Advance
+summary = Fast, accurate Game Boy family emulator.
+bring = your own Game Boy games (GBA BIOS optional)
+
+# ---------------------------------------------------------------- Capture
+
+[flatpak com.obsproject.Studio]
+tab = capture
+title = OBS Studio
+summary = Record and stream your games, with scenes, overlays and webcam.
+needs = gpu
+
+[flatpak com.dec05eba.gpu_screen_recorder]
+tab = capture
+title = GPU Screen Recorder
+summary = Records gameplay using the graphics card, with almost no slowdown. Instant replay too.
+needs = gpu
+
+[flatpak com.github.wwmm.easyeffects]
+tab = capture
+title = Easy Effects
+summary = Microphone noise filter and voice effects for Discord, OBS and every other app.
+
+# ---------------------------------------------------------------- News
+
+[feed steam-coming-soon]
+tab = news
+title = Coming soon on Steam
+kind = steam-featured
+url = https://store.steampowered.com/api/featuredcategories?cc=us&l=english
+section = coming_soon
+
+[feed steam-new]
+tab = news
+title = New on Steam
+kind = steam-featured
+url = https://store.steampowered.com/api/featuredcategories?cc=us&l=english
+section = new_releases
+
+[feed itch-new]
+tab = news
+title = New on itch.io
+kind = rss
+url = https://itch.io/feed/new.xml
+
+[feed itch-in-development]
+tab = news
+title = Betas and playtests on itch.io
+kind = rss
+url = https://itch.io/games/in-development.xml
