@@ -5,6 +5,7 @@
 const std = @import("std");
 const xwl = @import("xwl.zig");
 const apps = @import("apps.zig");
+const addons = @import("addons.zig");
 pub const c = @import("c.zig").c;
 const wifi = @import("wifi.zig");
 const hw = @import("hwctl.zig");
@@ -147,8 +148,8 @@ const Keyboard = struct {
 
 const Grab = enum { none, move, resize };
 
-const MenuItem = struct { label: []const u8, action: Action };
-pub const Action = enum { computer, trash, report, terminal, firefox, zweb, disks, install, update, files, settings, wifi, vol_up, vol_down, mute, vol_slider, bright_slider, airplane, shortcuts, bluetooth, restart, poweroff, store, drivers, osk, screenshot, camera, none };
+const MenuItem = struct { label: []const u8, action: Action, arg: usize = 0 };
+pub const Action = enum { computer, trash, report, terminal, firefox, zweb, disks, install, update, files, settings, wifi, vol_up, vol_down, mute, vol_slider, bright_slider, airplane, shortcuts, bluetooth, restart, poweroff, store, drivers, osk, screenshot, camera, addon, none };
 
 pub const S = struct {
     pub var display: *c.struct_wl_display = undefined;
@@ -661,7 +662,7 @@ fn openDropdown() void {
     drawStatus();
 }
 
-var app_menu_buf: [app_menu.len]MenuItem = undefined;
+var app_menu_buf: [app_menu.len + addons.max]MenuItem = undefined;
 var app_menu_len: usize = 0;
 
 /// Running from the boot stick (live) rather than from an installed disk?
@@ -697,6 +698,14 @@ fn currentAppMenu() []const MenuItem {
         if (it.action == .drivers and !haveFile("/usr/bin/zigos-drivers")) continue;
         app_menu_buf[app_menu_len] = it;
         app_menu_len += 1;
+        // add-ons (Game Store, ...) sit right under the App Store
+        if (it.action == .store) {
+            addons.scan();
+            for (addons.list[0..addons.count], 0..) |*ad, k| if (ad.name.n > 0 and ad.exec.n > 0) {
+                app_menu_buf[app_menu_len] = .{ .label = ad.name.get(), .action = .addon, .arg = k };
+                app_menu_len += 1;
+            };
+        }
     }
     return app_menu_buf[0..app_menu_len];
 }
@@ -1023,6 +1032,14 @@ fn launchOnce(a: Action, cmd: [:0]const u8) void {
     spawn(cmd);
 }
 
+fn runAddon(k: usize) void {
+    closePopups();
+    if (k >= addons.count) return;
+    var cb: [200:0]u8 = undefined;
+    const cmd = std.fmt.bufPrintZ(&cb, "{s}", .{addons.list[k].exec.get()}) catch return;
+    spawn(cmd);
+}
+
 fn run(a: Action) void {
     closePopups();
     switch (a) {
@@ -1058,6 +1075,7 @@ fn run(a: Action) void {
         .osk => osk.toggle(),
         .screenshot => shot.open(),
         .camera => launchOnce(.camera, "/usr/bin/zcamera"),
+        .addon => {},
         .files => if (haveFile("/usr/bin/zfiles")) launchOnce(.files, "/usr/bin/zfiles") else spawn("foot -e sh -c 'echo The file manager comes in the next build. Shell for now:; ls -l ~; sh'"),
         .settings => launchOnce(.settings, "/usr/bin/zsettings"),
         .wifi => wifi.open(),
@@ -1108,7 +1126,9 @@ fn uiClick(x: f64, y: f64, button: u32) bool {
     }
     if (S.menu.hit(x, y)) {
         const i: usize = @intFromFloat((y - @as(f64, @floatFromInt(S.menu.y)) - 8) / row_h);
-        if (i < S.menu_items.len) run(S.menu_items[i].action);
+        if (i < S.menu_items.len) {
+            if (S.menu_items[i].action == .addon) runAddon(S.menu_items[i].arg) else run(S.menu_items[i].action);
+        }
         return true;
     }
     if (S.dropdown.hit(x, y)) {
@@ -2162,7 +2182,11 @@ fn launchStoreApp(row: usize) void {
     var pbuf: [256]u8 = undefined;
     const fid = apps.flatpakId(&apps.list[row], &pbuf);
     var cb: [300:0]u8 = undefined;
-    const cmd = std.fmt.bufPrintZ(&cb, "/usr/bin/zstore --run '{s}'", .{fid}) catch return;
+    var rb: [300]u8 = undefined;
+    const cmd = if (addons.runnerFor(fid, &rb)) |r|
+        std.fmt.bufPrintZ(&cb, "{s}", .{r}) catch return
+    else
+        std.fmt.bufPrintZ(&cb, "/usr/bin/zstore --run '{s}'", .{fid}) catch return;
     closePopups();
     spawn(cmd);
 }
@@ -2189,6 +2213,13 @@ pub fn deactivateSurface(p: ?*c.struct_wlr_surface) void {
 // ------------------------------------------------------------------ main
 
 pub fn main() !void {
+    // session.sh: run the add-ons' start-up steps, then exit
+    var args = std.process.args();
+    _ = args.next();
+    if (args.next()) |a1| if (std.mem.eql(u8, a1, "--addons-boot")) {
+        addons.bootAll();
+        return;
+    };
     c.wlr_log_init(c.WLR_ERROR, null);
     font.small = gfx.Font.load(@embedFile("font20.psf"));
     font.big = gfx.Font.load(@embedFile("font28.psf"));

@@ -1294,7 +1294,12 @@ const picker = struct {
             const a = &apps.list[i - builtins.len];
             name = apps.name(a);
             var fb: [128]u8 = undefined;
-            exec = std.fmt.bufPrint(&eb, "/usr/bin/zstore --run {s}", .{apps.flatpakId(a, &fb)}) catch return true;
+            const fid = apps.flatpakId(a, &fb);
+            var rb: [300]u8 = undefined;
+            exec = if (@import("addons.zig").runnerFor(fid, &rb)) |cmd|
+                (std.fmt.bufPrint(&eb, "{s}", .{cmd}) catch return true)
+            else
+                (std.fmt.bufPrint(&eb, "/usr/bin/zstore --run {s}", .{fid}) catch return true);
             icon = std.fmt.bufPrint(&ib, "flatpak:{s}", .{apps.id(a)}) catch "";
         }
         const fname = uniqueName(name, ".desktop", &nb);

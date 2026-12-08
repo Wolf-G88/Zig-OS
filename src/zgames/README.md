@@ -8,13 +8,39 @@ Tabs: **Setup** (Set up my GPU), **Apps** (Steam, Discord, ProtonUp-Qt, Lutris, 
 **Emulators** (PS1 and older, bring your own BIOS and games), **Capture** (OBS, GPU Screen
 Recorder, mic noise filter), **News** (new releases, upcoming games, betas and playtests).
 
-Status: the GPU setup tool and the catalog format are done. The store window, the News
-reader and the `.zpatch` add-on package come next.
-
 | Folder | What it is |
 |---|---|
+| `store/` | `zgames`: the store window (GTK3 + libflatpak + libcurl, same Flatpak engine as `src/zstore`) |
 | `gpu/` | `zigos-gpu`: detects the graphics card(s) by PCI ID and installs the right driver |
 | `catalog/` | `games.catalog` (what the store lists) and `catalog.zig` (reader + rule checker) |
+| `scripts/build-patch.sh` | packs everything into `zigos-game-store.zpatch` |
+
+## The store window (`zgames`)
+
+```sh
+cd src/zgames/store && zig build --release=safe && zig build test
+```
+
+- Tabs and apps come only from `games.catalog`; icons, descriptions and sizes from Flathub.
+- Setup runs `zigos-gpu detect` / `setup` and shows its lines as a progress bar; a Restart
+  button appears when the NVIDIA driver needs one.
+- News fetches the catalog's feeds (Steam featured lists, itch.io RSS) with libcurl; a click
+  opens the page in Firefox.
+- `zgames --run APP-ID` starts a store app as the computer's normal account (from
+  `/etc/zigos/user`): Steam and Lutris refuse to run as root, and the desktop session is
+  root. The account gets the session's Wayland, PipeWire and Pulse sockets (hard links in
+  its `/run/user/UID`), Xwayland's socket, and its own D-Bus session.
+- Test hooks: `ZGAMES_CATALOG`, `ZGAMES_REPO_URL`, `ZGAMES_GPU`, `ZGAMES_ART`, `ZGAMES_CA`,
+  `ZGAMES_TEST=1` (clicks through every tab, PNGs to `ZGAMES_TEST_DIR`).
+  `store/scripts/mkgames.py` builds a local stand-in Flathub with every catalog app.
+
+## How the add-on hooks into the desktop
+
+`/opt/zigos-games/zigos-addon.conf` (read by zdesk, `src/zdesk/src/addons.zig`):
+`name`/`exec` add "Game Store" to the app menu under App Store; `boot` runs at start-up
+before devices start (`zdesk --addons-boot`, first line of the session); `runner` + `apps`
+make "Your apps" and desktop shortcuts start these apps through `zgames --run`. Zig OS
+updates keep `/opt`, so the add-on survives them.
 
 ## Set up my GPU (`zigos-gpu`)
 
@@ -31,7 +57,7 @@ The store runs it as admin and turns its output lines into a progress bar:
 |---|---|
 | `zigos-gpu detect` | `gpu\|slot\|vendor\|device\|name\|driver\|boot`, `plan\|nvidia\|...` or `plan\|mesa\|amd,intel` or `plan\|none`, `state\|...`, `online\|yes` |
 | `zigos-gpu setup` | does the plan: `step\|n\|total\|text`, `dl\|done\|total\|what`, `info\|`, `warn\|`, then `done\|restart\|...`, `done\|ready\|...` or `error\|...` |
-| `zigos-gpu boot` | at boot (`/etc/rc.d/45-zigos-gpu.sh`): puts the NVIDIA driver back after a Zig OS update, or falls back to the open driver after a kernel change (`/run/zigos/gpu-needs-setup` tells the store to offer setup again) |
+| `zigos-gpu boot` | at boot (`/opt/zigos-games/addon-boot`, run by the desktop before devices start): puts the NVIDIA driver back after a Zig OS update, or falls back to the open driver after a kernel change (`/run/zigos/gpu-needs-setup` tells the store to offer setup again) |
 | `zigos-gpu nvidia-up` | udev helper: loads nvidia-modeset/drm/uvm and makes `/dev/nvidia*` |
 
 **NVIDIA.** Zig OS runs Ubuntu's signed kernel, so it uses Ubuntu's own pre-built NVIDIA

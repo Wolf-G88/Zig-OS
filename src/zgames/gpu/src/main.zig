@@ -10,7 +10,7 @@
 //!                            state|<what is installed now>
 //!   zigos-gpu setup        does the plan; prints step|n|total|text, dl|done|total, warn|text,
 //!                          done|restart or done|ready, error|text
-//!   zigos-gpu boot         at boot (/etc/rc.d/45-zigos-gpu.sh): puts the NVIDIA modules back after
+//!   zigos-gpu boot         at boot (/opt/zigos-games/addon-boot, run by the desktop): puts the NVIDIA modules back after
 //!                          a Zig OS update replaced /usr, or falls back to the open driver if the
 //!                          kernel changed and the driver has to be downloaded again
 //!   zigos-gpu nvidia-up    udev helper: loads nvidia-modeset/drm/uvm and makes /dev/nvidia*
@@ -162,7 +162,8 @@ fn vendorName(v: Vendor) []const u8 {
 
 var pci_ids: []const u8 = "";
 fn pciName(vendor: u16, device: u16) []const u8 {
-    if (pci_ids.len == 0) pci_ids = std.fs.cwd().readFileAlloc(A, "/usr/share/zigos/pci.ids", 8 << 20) catch
+    // the add-on ships the graphics vendors' part of pci.ids (Zig OS has no pci.ids)
+    if (pci_ids.len == 0) pci_ids = std.fs.cwd().readFileAlloc(A, addon ++ "/share/pci-gpu.ids", 8 << 20) catch
         (std.fs.cwd().readFileAlloc(A, "/usr/share/misc/pci.ids", 8 << 20) catch "");
     var vb: [8]u8 = undefined;
     var db: [8]u8 = undefined;
@@ -634,11 +635,6 @@ fn udevRule() []const u8 {
         "ACTION==\"add\", DEVPATH==\"/bus/pci/drivers/nvidia\", RUN+=\"" ++ addon ++ "/bin/zigos-gpu nvidia-up\"\n";
 }
 
-const rc_script =
-    \\# Zig OS Game Store: keep the graphics driver set up across Zig OS updates
-    \\/opt/zigos-games/bin/zigos-gpu boot > /var/log/zigos-gpu.log 2>&1
-    \\
-;
 
 /// Copies the cached modules into this kernel's module folder and writes the config files.
 fn activateNvidia(kver: []const u8) bool {
@@ -662,7 +658,6 @@ fn activateNvidia(kver: []const u8) bool {
     if (!depmod(kver)) return false;
     if (!writeFile(rooted("/etc/modprobe.d/zigos-gpu.conf"), modprobe_conf)) return false;
     if (!writeFile(rooted("/etc/udev/rules.d/71-zigos-gpu.rules"), udevRule())) return false;
-    _ = writeFile(rooted("/etc/rc.d/45-zigos-gpu.sh"), rc_script);
     return true;
 }
 
