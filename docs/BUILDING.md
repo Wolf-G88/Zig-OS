@@ -22,6 +22,7 @@ Ubuntu Linux kernel. The ISO is built on an Ubuntu 24.04 x86-64 machine.
 | `src/zfiles`, `src/zmount` | file manager and drive mounting helper |
 | `src/zweb` | small WebKitGTK browser |
 | `src/zstore` | App Store (Flathub via Flatpak) |
+| `src/zgames` | Game Store add-on (optional, not on the ISO): GPU driver setup (`zigos-gpu`) and the game catalog; see its README |
 | `build/base` | scripts that assemble the base root tree from Ubuntu packages, plus kernel config fragments from the earlier custom-kernel builds |
 | `build/universal/scripts` | the universal ISO build (`build-universal.sh`), firmware picker, module pruning, art conversion, QEMU test driver |
 | `art/` | Wolf's artwork (not GPL, see NOTICE) |
