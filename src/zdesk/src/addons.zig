@@ -82,6 +82,8 @@ pub fn runnerFor(id: []const u8, out: []u8) ?[]const u8 {
 /// `zdesk --addons-boot`: run every add-on's start-up step, one after the other, each with
 /// its own log in /var/log/zigos-addon-<n>.log. Called by session.sh before udevd starts.
 pub fn bootAll() void {
+    // safe mode starts without add-ons (a broken add-on driver must not stop the desktop)
+    if (@import("main.zig").safeMode()) return;
     scan();
     for (list[0..count], 0..) |*a, i| {
         if (a.boot.n == 0) continue;

@@ -173,7 +173,9 @@ pub fn removeStale(stale_guids: []const gpt.Guid, log: *const fn ([]const u8) vo
     for (nums[0..n]) |num| {
         const e = parseEntry(num) orelse continue;
         const desc = e.desc[0..e.desc_len];
-        var stale = std.mem.eql(u8, desc, "Zig OS");
+        // only entries for partitions of the disk being erased; a "Zig OS" (or any other)
+        // entry for another drive stays, so several drives can each keep their own system
+        var stale = false;
         if (e.part_guid) |g| {
             for (stale_guids) |s| if (std.mem.eql(u8, &g, &s)) {
                 stale = true;

@@ -394,6 +394,16 @@ fn drawShortcut(cv: *gfx.Canvas, it: *const Item, x: i32, y: i32, s: i32) void {
         }
     }
     if (!drawn) {
+        // the app's own icon: flatpak:ID, or the program the shortcut starts
+        var icon_key: []const u8 = icon;
+        if (std.mem.startsWith(u8, icon, "flatpak:")) icon_key = icon[8..] else if (it.exec_len > 0) {
+            const ex = it.exec[0..it.exec_len];
+            const first = std.mem.sliceTo(ex, ' ');
+            icon_key = std.fs.path.basename(first);
+        }
+        if (icon_key.len > 0 and m.icons.draw(cv, icon_key, x, y, s)) drawn = true;
+    }
+    if (!drawn) {
         // app tile with its first letter
         const nm = it.label();
         cv.roundRect(x + 2, y + 2, s - 4, s - 4, @divTrunc(s, 5), gfx.rgba(70, 110, 200, 255));
@@ -515,6 +525,9 @@ const Cmd = enum {
     new_folder,
     new_text,
     new_shortcut,
+    cut,
+    copy,
+    paste,
 };
 const Entry = struct { label: []const u8, cmd: Cmd };
 
@@ -523,6 +536,7 @@ const desk_menu = [_]Entry{
     .{ .label = "Sort by", .cmd = .sort },
     .{ .label = "Refresh", .cmd = .refresh },
     .{ .label = "", .cmd = .sep },
+    .{ .label = "Paste", .cmd = .paste },
     .{ .label = "New", .cmd = .new },
     .{ .label = "", .cmd = .sep },
     .{ .label = "Display settings", .cmd = .display },
@@ -545,6 +559,9 @@ const new_menu = [_]Entry{
 };
 const file_menu = [_]Entry{
     .{ .label = "Open", .cmd = .open },
+    .{ .label = "", .cmd = .sep },
+    .{ .label = "Cut", .cmd = .cut },
+    .{ .label = "Copy", .cmd = .copy },
     .{ .label = "", .cmd = .sep },
     .{ .label = "Rename", .cmd = .rename },
     .{ .label = "Delete", .cmd = .delete },
@@ -909,8 +926,36 @@ fn runCmd(cmd: Cmd) void {
             draw();
         },
         .properties => if (ti >= 0) showProps(@intCast(ti)),
+        .cut, .copy => if (ti >= 0) {
+            const it = &items[@intCast(ti)];
+            if (it.kind == .file or it.kind == .folder or it.kind == .shortcut) {
+                var pb: [512]u8 = undefined;
+                setClipboard(cmd == .cut, itemPath(it, &pb));
+            }
+        },
+        .paste => {
+            var db: [256]u8 = undefined;
+            var qb: [600]u8 = undefined;
+            var cb: [700:0]u8 = undefined;
+            const q = shq(deskDir(&db), &qb);
+            const c2 = std.fmt.bufPrintZ(&cb, "/usr/bin/zfiles --paste-into {s}", .{q}) catch return;
+            m.spawnPublic(c2);
+        },
         else => {},
     }
+}
+
+/// The Files clipboard shared by every Files window and the desktop: first line copy|cut,
+/// then one path per line ($XDG_RUNTIME_DIR/zigos-clipboard).
+fn setClipboard(cut_: bool, path: []const u8) void {
+    var pb: [256]u8 = undefined;
+    const rt = std.posix.getenv("XDG_RUNTIME_DIR") orelse "/tmp";
+    const p = std.fmt.bufPrint(&pb, "{s}/zigos-clipboard", .{rt}) catch return;
+    const f = std.fs.createFileAbsolute(p, .{ .truncate = true, .mode = 0o600 }) catch return;
+    defer f.close();
+    var b: [600]u8 = undefined;
+    const t2 = std.fmt.bufPrint(&b, "{s}\n{s}\n", .{ if (cut_) "cut" else "copy", path }) catch return;
+    f.writeAll(t2) catch {};
 }
 
 // ------------------------------------------------------------------ dialog (rename + properties)

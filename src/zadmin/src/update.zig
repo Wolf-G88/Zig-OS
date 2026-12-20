@@ -103,7 +103,7 @@ pub fn copyVersion() void {
     sys.mkdirs(target ++ "/etc/zigos", 0o755);
     _ = sys.writeFileAtomic(target ++ "/etc/zigos/version", std.fmt.bufPrint(&b, "{s}\n", .{v}) catch return, 0o644);
     // release tag and update address for online updates (zigos-update)
-    for ([_][]const u8{ "release-tag", "update-url" }) |nm| {
+    for ([_][]const u8{ "release-tag", "update-url", "edition" }) |nm| {
         var fb: [512]u8 = undefined;
         var pb: [96]u8 = undefined;
         var tp: [128]u8 = undefined;
@@ -227,7 +227,9 @@ pub fn main(kernel: []const u8) u8 {
     const nf = findInstalls(&found);
     if (nf == 0) return inst.failed("no installed Zig OS found (no partition named zigos-root). Use zigos-install for a new install.");
     var pick: usize = 0;
-    if (nf > 1) {
+    // clicked through the updater window (zupdater): no typed answers
+    const confirmed = std.posix.getenv("ZIGOS_CONFIRMED") != null or std.posix.getenv("ZIGOS_ONLINE_UPDATE") != null;
+    if (nf > 1 and !confirmed) {
         sys.out("\nInstalled Zig OS systems:\n");
         for (found[0..nf], 0..) |f, k| {
             var gb: [32]u8 = undefined;
@@ -303,8 +305,8 @@ pub fn main(kernel: []const u8) u8 {
     // online updates (zigos-update install) were already confirmed with a click
     const online = std.posix.getenv("ZIGOS_ONLINE_UPDATE") != null;
     var cb: [32]u8 = undefined;
-    if (!online) sys.out("\nType UPDATE (capitals) to update, anything else cancels: ");
-    const conf = if (online) "UPDATE" else std.mem.trim(u8, tty.readLine(&cb) orelse "", " \t");
+    if (!confirmed) sys.out("\nType UPDATE (capitals) to update, anything else cancels: ");
+    const conf = if (confirmed) "UPDATE" else std.mem.trim(u8, tty.readLine(&cb) orelse "", " \t");
     if (!std.mem.eql(u8, conf, "UPDATE")) {
         sys.out("Cancelled. Nothing was changed.\n");
         return 1;
@@ -402,25 +404,19 @@ pub fn main(kernel: []const u8) u8 {
                 _ = linux.rename(espdir ++ "/EFI/ZIGOS/ZIGOS.EFI", espdir ++ "/EFI/ZIGOS/ZIGOS-PREV.EFI");
                 ok_k = sys.ok(linux.rename(espdir ++ "/EFI/ZIGOS/ZIGOS.NEW", espdir ++ "/EFI/ZIGOS/ZIGOS.EFI"));
             }
-            // Universal edition: when the firmware has our "Zig OS" entry, drop the EFI/BOOT
-            // fallback and GRUB copies other firmware lists as extra items ("ubuntu",
-            // "Linpus Lite" on Acer), and the entries it made for them.
+            // Universal edition: keep the EFI/BOOT loader (the drive must start in other PCs
+            // too); drop extra entries the firmware made for our own EFI partition.
             const bios = @import("bios.zig");
             const efi = @import("efi.zig");
             var zig_entry: ?u16 = null;
             if (bios.available() and efi.available() and efi.mountVars()) zig_entry = efi.findZigEntry(esp.guid);
-            const keep_fb = zig_entry == null;
-            if (ok_k and keep_fb) {
+            if (ok_k and !bios.available()) {
                 sys.mkdirs(espdir ++ "/EFI/BOOT", 0o755);
                 if (inst.copyFile(kz, espdir ++ "/EFI/BOOT/BOOTX64.NEW"))
                     _ = linux.rename(espdir ++ "/EFI/BOOT/BOOTX64.NEW", espdir ++ "/EFI/BOOT/BOOTX64.EFI");
             }
-            if (ok_k and bios.available() and sys.exists(espdir ++ "/syslinux/syslinux.cfg"))
-                _ = bios.install(espdir, keep_fb);
-            if (ok_k) if (zig_entry) |num| {
-                bios.removeFallback(espdir);
-                efi.removeOthersOnEsp(esp.guid, num, &logOut);
-            };
+            if (ok_k and bios.available()) _ = bios.install(espdir, true);
+            if (ok_k) if (zig_entry) |num| efi.removeOthersOnEsp(esp.guid, num, &logOut);
             linux.sync();
             _ = linux.umount2(espdir, 0);
             sys.out(if (ok_k) "  kernel updated (previous one kept as EFI/ZIGOS/ZIGOS-PREV.EFI)\n" else "  kernel could NOT be updated; the old kernel is still used\n");

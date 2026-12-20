@@ -1264,11 +1264,10 @@ fn installedOnDisk() bool {
     return false;
 }
 fn onUpdate(_: *c.GtkWidget, _: ?*anyopaque) callconv(.c) void {
-    if (isLive()) {
-        runBg("foot -T 'Update Zig OS' -e sh -c 'zoo /usr/sbin/zigos-install --update; echo; echo Done. Close this window.; sh'");
-    } else {
-        runBg("foot -T 'Update Zig OS' -e sh -c 'zoo zigos-update install; echo; echo You can close this window.; sh'");
-    }
+    runBg(if (isLive()) "/usr/bin/zupdater --stick" else "/usr/bin/zupdater --online");
+}
+fn onRepair(_: *c.GtkWidget, _: ?*anyopaque) callconv(.c) void {
+    runBg("/usr/bin/zupdater --online --repair");
 }
 
 var upd_title: *c.GtkWidget = undefined;
@@ -1319,7 +1318,7 @@ fn buildUpdate() *c.GtkWidget {
     _ = row(cd, "Installed version", if (ver.len > 0) (if (tag.len > 0) fmtZ("{s}  ({s})", .{ ver, tag }) else ver) else "unknown", null);
     if (isLive()) {
         if (installedOnDisk()) {
-            _ = row(cd, "Update the Zig OS on this computer", "This USB stick has a newer Zig OS than the one installed. Files, settings and Wi-Fi are kept.", button("Update now", &onUpdate, null, true));
+            _ = row(cd, "Repair or update the Zig OS on this computer", "Puts the Zig OS from this USB stick onto the installed one. Use it to update, or to fix an installed Zig OS that doesn't work right. Files, settings, Wi-Fi and Firefox sign-ins are kept.", button("Repair or update", &onUpdate, null, true));
         } else {
             _ = row(cd, "Running from the USB stick", "Updates are offered once Zig OS is installed.", null);
         }
@@ -1341,6 +1340,9 @@ fn buildUpdate() *c.GtkWidget {
     c.gtk_box_pack_end(B(h), upd_btn, 0, 0, 0);
     c.gtk_box_pack_end(B(h), chk_btn, 0, 0, 0);
     c.gtk_box_pack_start(B(st), h, 0, 0, 0);
+    // Recovery: reinstall the newest Zig OS over this one, keeping files
+    const rc = card(p, "");
+    _ = row(rc, "Repair Zig OS", "If Zig OS doesn't work right, this downloads the newest version and puts it back over this one. Your files, accounts, Wi-Fi, settings and Firefox sign-ins are kept. No internet? Start from the Zig OS USB stick and choose Repair or update Zig OS.", button("Repair", &onRepair, null, false));
     refreshUpdate();
     return p;
 }

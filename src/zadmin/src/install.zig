@@ -205,7 +205,10 @@ pub fn main(args: []const [*:0]const u8) u8 {
 
     sys.out("\n\x1b[1;36mZig OS installer\x1b[0m\n");
     sys.out("This copies the running Zig OS onto a disk so it starts without the USB stick.\n");
-    sys.out("Nothing is written until you type ERASE at the end. Ctrl-C quits at any time.\n");
+    sys.out("\n\x1b[1;33mImportant:\x1b[0m installing ERASES THE WHOLE DISK you pick: every partition on it,\n");
+    sys.out("any Windows or other system on it, and all files on it. Zig OS can't share a disk with\n");
+    sys.out("another system yet (no dual boot). Other disks are not touched. Copy your files off first.\n");
+    sys.out("\nNothing is written until you type ERASE at the end. Ctrl-C quits at any time.\n");
 
     var kb: [256]u8 = undefined;
     if (!sys.exists(sys.z(&kb, o.kernel))) {
@@ -322,6 +325,12 @@ pub fn main(args: []const [*:0]const u8) u8 {
         }
         sys.out("  They did not match. Try again.\n");
     }
+    const tz = askTimeZone();
+    // Some older BIOS-only PCs (about 2012 and before, e.g. HP EliteBook 8440p) only start a
+    // disk whose first sector is marked "active". UEFI PCs don't need it, and a few strict
+    // ones dislike it, so it is set only when asked (or when this PC itself started in BIOS mode).
+    var ob: [8]u8 = undefined;
+    const old_pc = !has_efi or std.ascii.eqlIgnoreCase(std.mem.trim(u8, tty.ask("\nWill this disk go into an older computer without UEFI (about 2012 or older)? y/n", "n", &ob), " "), "y");
     var sb: [16]u8 = undefined;
     const swap_s = tty.ask("Swap file size in GB (0 = none; with 8 GB RAM none is fine)", "0", &sb);
     const swap_gb = std.fmt.parseInt(u32, swap_s, 10) catch 0;
@@ -334,6 +343,8 @@ pub fn main(args: []const [*:0]const u8) u8 {
     sys.print("  Computer:  {s}\n  Account:   {s}{s}{s}{s}, admin\n", .{ host, user, if (full.len > 0) " (" else "", full, if (full.len > 0) ")" else "" });
     sys.print("  Password:  {s}\n", .{if (hash.len == 0) "none (starts straight to the desktop, admin asks y/n)" else "set"});
     if (swap_gb > 0) sys.print("  Swap file: {d} GB\n", .{swap_gb}) else sys.out("  Swap file: none\n");
+    sys.print("  Time zone: {s}\n", .{tz});
+    if (old_pc) sys.out("  Older PCs: disk marked to start on BIOS-only computers too\n");
     var cb: [32]u8 = undefined;
     sys.print("\nType ERASE (capitals) to wipe /dev/{s} and install, anything else cancels: ", .{disk.n()});
     const conf = std.mem.trim(u8, tty.readLine(&cb) orelse "", " \t");
@@ -350,6 +361,7 @@ pub fn main(args: []const [*:0]const u8) u8 {
     const layout = gpt.plan(&wd, esp_mib) orelse return failed("the disk is too small");
     var bc_buf: [440]u8 = undefined;
     gpt.boot_code = bios.bootCode(&bc_buf);
+    gpt.mark_active = old_pc;
     var esp_part = layout.esp;
     if (gpt.boot_code != null) esp_part.attrs = 4;
     const parts = [_]gpt.Part{ esp_part, layout.root };
@@ -422,6 +434,7 @@ pub fn main(args: []const [*:0]const u8) u8 {
     // ---------------------------------------------------------------- configure
     step("Setting up the computer");
     configure(host, user, full, hash, layout, fs_uuid) catch return failed("writing settings failed");
+    setTimeZone(tz);
     if (swap_gb > 0) {
         if (swap.create(target ++ "/swapfile", @as(u64, swap_gb) << 30)) {
             sys.print("  swap file: {d} GB\n", .{swap_gb});
@@ -440,9 +453,10 @@ pub fn main(args: []const [*:0]const u8) u8 {
         return failed("copying the kernel to the EFI partition failed");
     }
 
-    // Boot entry first: the EFI/BOOT fallback loader is only needed when the firmware would
-    // not take our "Zig OS" entry (or this PC did not start in UEFI mode). Some firmware lists
-    // a fallback loader as an extra item ("Linpus Lite" on Acer), so we skip it when we can.
+    // A "Zig OS" boot entry on this PC, plus the standard EFI/BOOT loader so the drive also
+    // starts in any other PC it is moved to (Wolf, 2026-12-20). Entries of other systems and
+    // other drives are never touched; only stale entries that point at this drive's old
+    // partitions (erased now) and extra firmware-made ones for our own EFI partition go.
     var pu: [40]u8 = undefined;
     const partuuid = gpt.fmtGuid(layout.root.guid, &pu);
     var optb: [160]u8 = undefined;
@@ -458,7 +472,7 @@ pub fn main(args: []const [*:0]const u8) u8 {
             sys.print("  UEFI boot entry Boot{X:0>4} \"Zig OS\" added, first in boot order\n", .{num});
         } else sys.out("  could not add a UEFI boot entry; the fallback loader will be used\n");
     }
-    const fallback = entry == null;
+    const fallback = true;
     if (fallback) {
         sys.mkdirs(espdir ++ "/EFI/BOOT", 0o755);
         if (!copyFile(sys.z(&kb, o.kernel), espdir ++ "/EFI/BOOT/BOOTX64.EFI")) {
@@ -471,7 +485,7 @@ pub fn main(args: []const [*:0]const u8) u8 {
     }
     linux.sync();
     _ = linux.umount2(espdir, 0);
-    sys.out(if (fallback) "  loader: EFI/ZIGOS/ZIGOS.EFI (+ fallback EFI/BOOT/BOOTX64.EFI)\n" else "  loader: EFI/ZIGOS/ZIGOS.EFI\n");
+    sys.out("  loader: EFI/ZIGOS/ZIGOS.EFI (+ EFI/BOOT/BOOTX64.EFI so the drive starts in other PCs too)\n");
 
     linux.sync();
     sys.out("\n\x1b[1;32mZig OS is installed.\x1b[0m Remove the USB stick and type: reboot\n");
@@ -533,4 +547,81 @@ fn configure(host: []const u8, user: []const u8, full: []const u8, hash: []const
     // The live system's "live" marker must not survive.
     _ = linux.unlink(target ++ "/etc/zigos/live");
     sys.print("  computer name {s}\n", .{host});
+}
+
+// ---------------------------------------------------------------- time zone
+
+const Zone = struct { label: []const u8, name: []const u8 };
+const zones = [_]Zone{
+    .{ .label = "US Eastern (New York, Miami)", .name = "America/New_York" },
+    .{ .label = "US Central (Chicago, Dallas)", .name = "America/Chicago" },
+    .{ .label = "US Mountain (Denver)", .name = "America/Denver" },
+    .{ .label = "US Arizona (Phoenix)", .name = "America/Phoenix" },
+    .{ .label = "US Pacific (Los Angeles, Seattle)", .name = "America/Los_Angeles" },
+    .{ .label = "US Alaska (Anchorage)", .name = "America/Anchorage" },
+    .{ .label = "US Hawaii (Honolulu)", .name = "Pacific/Honolulu" },
+    .{ .label = "Canada Atlantic (Halifax)", .name = "America/Halifax" },
+    .{ .label = "Mexico City", .name = "America/Mexico_City" },
+    .{ .label = "UK and Ireland (London)", .name = "Europe/London" },
+    .{ .label = "Central Europe (Berlin, Paris, Rome)", .name = "Europe/Berlin" },
+    .{ .label = "Eastern Europe (Athens, Kyiv)", .name = "Europe/Athens" },
+    .{ .label = "India (Kolkata)", .name = "Asia/Kolkata" },
+    .{ .label = "China, Philippines (Shanghai, Manila)", .name = "Asia/Shanghai" },
+    .{ .label = "Japan (Tokyo)", .name = "Asia/Tokyo" },
+    .{ .label = "Australia East (Sydney)", .name = "Australia/Sydney" },
+    .{ .label = "UTC (no time zone)", .name = "UTC" },
+};
+
+var tz_buf: [64]u8 = undefined;
+
+fn zoneExists(name: []const u8) bool {
+    if (name.len == 0 or name.len > 60 or std.mem.indexOf(u8, name, "..") != null) return false;
+    var pb: [128]u8 = undefined;
+    return sys.exists(sys.zfmt(&pb, "/usr/share/zoneinfo/{s}", .{name}));
+}
+
+/// The live system's zone (set in Settings > Date & time), if any.
+fn currentZone(buf: []u8) ?[]const u8 {
+    const t = std.posix.readlink("/etc/localtime", buf) catch return null;
+    const i = std.mem.indexOf(u8, t, "zoneinfo/") orelse return null;
+    return t[i + 9 ..];
+}
+
+fn askTimeZone() []const u8 {
+    sys.out("\nTime zone (the clock uses it):\n");
+    var cb: [128]u8 = undefined;
+    const cur = currentZone(&cb);
+    var def: usize = 2; // US Central
+    for (zones, 0..) |z, k| {
+        sys.print("  {d: >2}) {s}\n", .{ k + 1, z.label });
+        if (cur) |c| if (std.mem.eql(u8, c, z.name)) {
+            def = k + 1;
+        };
+    }
+    sys.out("  or type a zone name, like Europe/Madrid or America/Toronto\n");
+    var db: [8]u8 = undefined;
+    const d = std.fmt.bufPrint(&db, "{d}", .{def}) catch "2";
+    while (true) {
+        var ab: [64]u8 = undefined;
+        const a = std.mem.trim(u8, tty.ask("Time zone (number or name)", d, &ab), " ");
+        if (std.fmt.parseInt(usize, a, 10)) |k| {
+            if (k >= 1 and k <= zones.len) return zones[k - 1].name;
+        } else |_| {
+            if (zoneExists(a)) {
+                @memcpy(tz_buf[0..a.len], a);
+                return tz_buf[0..a.len];
+            }
+        }
+        sys.out("  Pick a number from the list, or a name like Europe/Madrid.\n");
+    }
+}
+
+fn setTimeZone(name: []const u8) void {
+    var pb: [128]u8 = undefined;
+    const tgt = sys.zfmt(&pb, "/usr/share/zoneinfo/{s}", .{name});
+    _ = linux.unlink(target ++ "/etc/localtime");
+    if (!sys.ok(linux.symlink(tgt, target ++ "/etc/localtime"))) sys.out("  could not set the time zone (change it later in Settings > Date & time)\n");
+    var b: [80]u8 = undefined;
+    _ = sys.writeFileAtomic(target ++ "/etc/timezone", std.fmt.bufPrint(&b, "{s}\n", .{name}) catch return, 0o644);
+    sys.print("  time zone {s}\n", .{name});
 }

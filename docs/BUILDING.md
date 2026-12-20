@@ -17,6 +17,9 @@ Ubuntu Linux kernel. The ISO is built on an Ubuntu 24.04 x86-64 machine.
 | `src/zadmin` | installer, updater, accounts, `zoo`/`sudo` |
 | `src/zsettings` | Settings app (GTK3): Personalize, Display, Sound, Network, Bluetooth, Drivers, Power & battery, Fonts, Date & time, Accounts, Update, About |
 | `src/zcamera` | Camera app (GTK3 + GStreamer): photos and videos |
+| `src/zterm` | Terminal (GTK3 + VTE): right-click Copy/Paste, Ctrl+V |
+| `src/zedit` | Text Editor (GtkSourceView): opens .txt and other text files |
+| `src/zupdater` | window that installs a `.zpatch`, repairs/updates from the USB stick, or runs the online update/repair |
 | `src/zupdate` | `zigos-update`: checks GitHub Releases for a newer build, downloads and verifies it (see UPDATES.md) |
 | `src/zigos-drivers` | finds hardware that needs firmware and downloads it (Drivers panel helper) |
 | `src/zfiles`, `src/zmount` | file manager and drive mounting helper |
@@ -44,12 +47,28 @@ cd src/zfiles  && zig build --release=small
 cd src/zstore  && zig build --release=small
 cd src/zsettings && zig build --release=safe
 cd src/zcamera   && zig build --release=safe
+cd src/zterm && zig build --release=small   # also zedit, zupdater
 cd src/zupdate   && zig build-exe src/main.zig -O ReleaseSmall -target x86_64-linux-musl -femit-bin=zigos-update
 ```
 
 (Zig 0.15: use `--release=small`, not `-Doptimize=...`.)
 
-## Building the ISO
+## Building the ISO (V1.1 and later: remaster)
+
+The original build inputs below were lost, so releases from V1.1 on are made by
+rebuilding the universal-8 ISO with the current programs:
+
+```sh
+ZIGOS_TAG=v1.1 ZIGOS_VERSION="Universal V1.1" build/universal/scripts/remaster.sh zigos-universal-8.iso zigos-universal-v1.1.iso
+```
+
+It builds every Zig program, replaces them in the image, adds the Yaru icon
+theme, SVG icon support, extra firmware (AMD graphics, Atheros USB, Marvell
+Wi-Fi), disk drivers for the start-up image (Intel VMD/RST, UFS, RAID/VM
+controllers) and shim's fallback loader, writes the version files and packs
+the ISO plus its `.sha256`. `ZIGOS_TAG` must be the tag the release will get.
+
+## Building the ISO from scratch (universal 1-8)
 
 1. Kernel: `apt-get download linux-image-7.0.0-44-generic linux-modules-7.0.0-44-generic`
    and unpack them; the build prunes server-only modules and repairs module

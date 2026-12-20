@@ -570,7 +570,24 @@ const net = @import("net.zig");
 const media = @import("media.zig");
 const mod = @import("mod.zig");
 const lineedit = @import("lineedit.zig");
+const text = @import("text.zig");
 const applets = [_]Applet{
+    .{ .name = "basename", .f = text.basename, .help = "file name part of a path" },
+    .{ .name = "chmod", .f = text.chmod, .help = "change permissions: chmod [-R] 755|+x FILE" },
+    .{ .name = "cut", .f = text.cut, .help = "pick columns: cut -d: -f1,3 | -c1-5" },
+    .{ .name = "dirname", .f = text.dirname, .help = "folder part of a path" },
+    .{ .name = "grep", .f = text.grep, .help = "find lines: grep [-ivcqnlEFxwo] PATTERN [FILE]" },
+    .{ .name = "head", .f = text.head, .help = "first lines: head [-n N] [FILE]" },
+    .{ .name = "ln", .f = text.ln, .help = "make a link: ln [-sf] TARGET LINK" },
+    .{ .name = "printf", .f = text.printf, .help = "formatted print: printf FORMAT ARGS" },
+    .{ .name = "sort", .f = text.sort, .help = "sort lines (-r -n -u -f -k N -t C)" },
+    .{ .name = "tail", .f = text.tail, .help = "last lines: tail [-n N|+N] [FILE]" },
+    .{ .name = "tee", .f = text.tee, .help = "copy input to files and the screen (-a)" },
+    .{ .name = "test", .f = text.testTool, .help = "check files/strings: test -f FILE, [ A = B ]" },
+    .{ .name = "[", .f = text.testTool, .help = "same as test, ends with ]" },
+    .{ .name = "tr", .f = text.tr, .help = "translate/delete chars: tr a-z A-Z, tr -d SET" },
+    .{ .name = "uniq", .f = text.uniq, .help = "drop repeated lines (-c -d -u)" },
+    .{ .name = "wc", .f = text.wc, .help = "count lines/words/bytes (-l -w -c)" },
     .{ .name = "cat", .f = tools.cat, .help = "print files" },
     .{ .name = "clear", .f = tools.clear, .help = "clear the screen" },
     .{ .name = "cp", .f = tools.cp, .help = "copy a file: cp SRC DST" },
