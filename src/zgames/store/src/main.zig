@@ -1743,7 +1743,9 @@ fn shareSocket(from: []const u8, to: []const u8, uid: u32, gid: u32) void {
         _ = chown(dz.ptr, uid, gid);
     }
     if (std.os.linux.link(fz.ptr, tz.ptr) != 0) return;
-    _ = std.os.linux.chmod(fz.ptr, 0o666);
+    // admin (owner) and this account's group only, never every user
+    _ = chown(fz.ptr, 0, gid);
+    _ = std.os.linux.chmod(fz.ptr, 0o660);
 }
 
 fn chown(path: [*:0]const u8, uid: u32, gid: u32) usize {
@@ -1787,7 +1789,10 @@ fn runGame(id: []const u8) u8 {
     if (std.posix.getenv("DISPLAY")) |d| if (std.mem.lastIndexOfScalar(u8, d, ':')) |k| {
         const num = d[k + 1 ..];
         const dot = std.mem.indexOfScalar(u8, num, '.') orelse num.len;
-        _ = std.os.linux.chmod(fmtZ("/tmp/.X11-unix/X{s}", .{num[0..dot]}).ptr, 0o777);
+        const sock = fmtZ("/tmp/.X11-unix/X{s}", .{num[0..dot]});
+        _ = chown(sock.ptr, 0, p.gid);
+        _ = std.os.linux.chmod(sock.ptr, 0o770);
+        allowX(sock, p.name);
     };
     // the account is in the video, render, audio and input groups (installer); NVIDIA's
     // device files are 0666
@@ -2165,4 +2170,64 @@ pub fn main() u8 {
     enqueue(.{ .kind = .setup });
     c.gtk_main();
     return 0;
+}
+
+/// Lets the normal account use the desktop's X server (Xwayland), like `xhost +SI:localuser:NAME`.
+/// Without it X11 apps (VLC's window, ...) get "Authorization required". Only this one account
+/// is let in, not every local user. Connecting as admin also starts Xwayland if it is not up yet.
+fn allowX(sock: [:0]const u8, name: []const u8) void {
+    const fd = std.posix.socket(std.os.linux.AF.UNIX, std.os.linux.SOCK.STREAM | std.os.linux.SOCK.CLOEXEC, 0) catch return;
+    defer std.posix.close(fd);
+    var addr: std.os.linux.sockaddr.un = .{ .family = std.os.linux.AF.UNIX, .path = undefined };
+    @memset(&addr.path, 0);
+    if (sock.len >= addr.path.len) return;
+    @memcpy(addr.path[0..sock.len], sock);
+    std.posix.connect(fd, @ptrCast(&addr), @sizeOf(std.os.linux.sockaddr.un)) catch return;
+    // a stuck X server must not hang the launch
+    const tv = std.os.linux.timeval{ .sec = 10, .usec = 0 };
+    std.posix.setsockopt(fd, std.os.linux.SOL.SOCKET, std.os.linux.SO.RCVTIMEO, std.mem.asBytes(&tv)) catch {};
+    // connection setup: little-endian, protocol 11.0, no auth
+    const setup = [12]u8{ 'l', 0, 11, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+    _ = std.posix.write(fd, &setup) catch return;
+    var head: [8]u8 = undefined;
+    if (!readAll(fd, &head) or head[0] != 1) return;
+    var rest = std.mem.readInt(u16, head[6..8], .little) * @as(usize, 4);
+    var junk: [4096]u8 = undefined;
+    while (rest > 0) {
+        const n = std.posix.read(fd, junk[0..@min(rest, junk.len)]) catch return;
+        if (n == 0) return;
+        rest -= n;
+    }
+    // ChangeHosts(Insert, ServerInterpreted, "localuser\0NAME"), then GetInputFocus as a round trip
+    var req: [256]u8 = undefined;
+    const alen = 10 + name.len;
+    if (alen > 200) return;
+    const pad = (4 - alen % 4) % 4;
+    const words: u16 = @intCast(2 + (alen + pad) / 4);
+    req[0] = 109;
+    req[1] = 0;
+    std.mem.writeInt(u16, req[2..4], words, .little);
+    req[4] = 5;
+    req[5] = 0;
+    std.mem.writeInt(u16, req[6..8], @intCast(alen), .little);
+    @memcpy(req[8..17], "localuser");
+    req[17] = 0;
+    @memcpy(req[18 .. 18 + name.len], name);
+    @memset(req[8 + alen .. 8 + alen + pad], 0);
+    var len: usize = 8 + alen + pad;
+    req[len..][0..4].* = .{ 43, 0, 1, 0 };
+    len += 4;
+    _ = std.posix.write(fd, req[0..len]) catch return;
+    var reply: [32]u8 = undefined;
+    _ = readAll(fd, &reply);
+}
+
+fn readAll(fd: std.posix.fd_t, buf: []u8) bool {
+    var got: usize = 0;
+    while (got < buf.len) {
+        const n = std.posix.read(fd, buf[got..]) catch return false;
+        if (n == 0) return false;
+        got += n;
+    }
+    return true;
 }

@@ -79,7 +79,7 @@ EOF
 echo "== Ubuntu packages"
 P=$B/pkg; mkdir -p "$P"
 (cd "$DL" && for p in yaru-theme-icon librsvg2-2 librsvg2-common shim-signed linux-firmware-amd-graphics \
-     linux-firmware-qualcomm-wireless linux-firmware-marvell-wireless linux-firmware-misc; do
+     linux-firmware-qualcomm-wireless linux-firmware-marvell-wireless linux-firmware-misc libarchive-tools; do
    ls ${p}_*.deb >/dev/null 2>&1 || apt-get download -q "$p" 2>&1 | grep -v '^W:' || true
    dpkg-deb -x ${p}_*.deb "$P"
  done)
@@ -88,6 +88,9 @@ rm -rf "$US/share/icons/Yaru"; cp -a "$P/usr/share/icons/Yaru" "$US/share/icons/
 rm -rf "$US/share/icons/Yaru/cursors" "$US/share/icons/Yaru/cursor.theme" "$US/share/icons/Yaru/"*@2x "$US/share/icons/Yaru/256x256"
 gtk-update-icon-cache -q -f -t "$US/share/icons/Yaru"
 [ -d "$US/share/icons/hicolor" ] && gtk-update-icon-cache -q -f -t "$US/share/icons/hicolor" || true
+# archives: tar / unzip in the terminal, "Extract here" in Files (uses the ISO's libarchive)
+cp "$P/usr/bin/bsdtar" "$P/usr/bin/bsdunzip" "$P/usr/bin/bsdcat" "$US/bin/"
+ln -sf bsdtar "$US/bin/tar"; ln -sf bsdunzip "$US/bin/unzip"
 # SVG support for icons (librsvg + its gdk-pixbuf loader)
 L=usr/lib/x86_64-linux-gnu
 cp -a "$P/$L/librsvg-2.so.2"* "$US/lib/x86_64-linux-gnu/"

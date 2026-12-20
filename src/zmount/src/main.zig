@@ -647,11 +647,18 @@ fn mountDisc(name: []const u8, bytes: u64) u8 {
     var mpb: [160]u8 = undefined;
     const mp = std.fmt.bufPrint(&mpb, "/media/{s}\x00", .{base}) catch return 1;
     std.fs.makeDirAbsolute(mp[0 .. mp.len - 1]) catch {};
+    waitDiscReady(dev[0 .. dev.len - 1]);
     const flags: u32 = linux.MS.NOSUID | linux.MS.NODEV | linux.MS.RDONLY;
     var e: linux.E = .NODEV;
-    for ([_][]const u8{ "udf\x00", "iso9660\x00" }) |t| {
-        e = linux.E.init(linux.mount(@ptrCast(dev.ptr), @ptrCast(mp.ptr), @ptrCast(t.ptr), flags, 0));
-        if (e == .SUCCESS) break;
+    // a drive that just closed its tray answers "no medium" until the disc spins up
+    var tries: u32 = 0;
+    while (tries < 15) : (tries += 1) {
+        for ([_][]const u8{ "udf\x00", "iso9660\x00" }) |t| {
+            e = linux.E.init(linux.mount(@ptrCast(dev.ptr), @ptrCast(mp.ptr), @ptrCast(t.ptr), flags, 0));
+            if (e == .SUCCESS) break;
+        }
+        if (e != .NOMEDIUM and e != .AGAIN and e != .IO) break;
+        std.Thread.sleep(std.time.ns_per_s);
     }
     if (e != .SUCCESS) {
         std.fs.deleteDirAbsolute(mp[0 .. mp.len - 1]) catch {};
@@ -668,4 +675,19 @@ fn openTray(name: []const u8) void {
     const f = std.fs.openFileAbsolute(dev, .{ .lock_nonblocking = true }) catch return;
     defer f.close();
     _ = linux.ioctl(f.handle, 0x5309, 0);
+}
+
+/// Wait (up to 30 s) until the drive reports a readable disc (CDROM_DRIVE_STATUS == CDS_DISC_OK).
+fn waitDiscReady(dev: []const u8) void {
+    const f = std.fs.openFileAbsolute(dev, .{ .lock_nonblocking = true }) catch blk: {
+        const fd = std.posix.open(dev, .{ .NONBLOCK = true }, 0) catch return;
+        break :blk std.fs.File{ .handle = fd };
+    };
+    defer f.close();
+    var k: u32 = 0;
+    while (k < 30) : (k += 1) {
+        const st = linux.ioctl(f.handle, 0x5326, 0x7fffffff); // CDROM_DRIVE_STATUS, CDSL_CURRENT
+        if (st == 4) return; // CDS_DISC_OK
+        std.Thread.sleep(std.time.ns_per_s);
+    }
 }

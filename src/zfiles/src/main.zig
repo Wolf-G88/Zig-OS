@@ -990,6 +990,8 @@ fn openExternal(path: []const u8) void {
     if (isTextFile(path, ctype) and haveProgram("/usr/bin/zedit")) {
         if (spawnArgs(&.{ "/usr/bin/zedit", pz })) return;
     }
+    // .zip, .tar.gz, ...: unpack into a new folder next to it
+    if (isArchive(path) and haveProgram(bsdtar)) return extractArchive(path);
     // Zig OS updates: the updater window
     if (std.mem.endsWith(u8, path, ".zpatch") and haveProgram("/usr/bin/zupdater")) {
         if (spawnArgs(&.{ "/usr/bin/zupdater", pz })) return;
@@ -1025,6 +1027,55 @@ fn openExternal(path: []const u8) void {
     const t = fmtZ("Don't know how to open \"{s}\".", .{disp});
     defer alloc.free(t);
     message(t, "There is no app on this computer for this kind of file.");
+}
+
+// ---------------------------------------------------------------- archives
+
+const bsdtar = "/usr/bin/bsdtar";
+const archive_exts = [_][]const u8{ ".tar.gz", ".tar.xz", ".tar.zst", ".tar.bz2", ".tgz", ".txz", ".tbz2", ".tar", ".zip", ".7z", ".rar" };
+
+/// The archive ending of a file name (".tar.gz", ".zip", ...), or null.
+fn archiveExt(path: []const u8) ?[]const u8 {
+    const name = baseName(path);
+    var buf: [256]u8 = undefined;
+    if (name.len > buf.len) return null;
+    const low = std.ascii.lowerString(buf[0..name.len], name);
+    for (archive_exts) |e| if (low.len > e.len and std.mem.endsWith(u8, low, e)) return e;
+    return null;
+}
+fn isArchive(path: []const u8) bool {
+    return archiveExt(path) != null;
+}
+
+/// Unpacks PATH into a new folder beside it named like the archive ("game.tar.gz" -> "game",
+/// "game (2)" if that exists). Runs in the background; the folder shows up when it is done.
+fn extractArchive(path: []const u8) void {
+    const e = archiveExt(path) orelse return;
+    const dir = dirName(path);
+    const stem = baseName(path)[0 .. baseName(path).len - e.len];
+    var dest = fmtZ("{s}/{s}", .{ dir, stem });
+    var n: usize = 2;
+    while (std.fs.cwd().access(dest, .{})) |_| : (n += 1) {
+        alloc.free(dest);
+        dest = fmtZ("{s}/{s} ({d})", .{ dir, stem, n });
+    } else |_| {}
+    defer alloc.free(dest);
+    std.fs.cwd().makePath(dest) catch return message("Couldn't extract here.", "This folder can't be written to.");
+    const pz = dupZ(path);
+    defer alloc.free(pz);
+    var argv = [_:null]?[*:0]const u8{ bsdtar, "-xf", pz.ptr, "-C", dest.ptr, null };
+    var pid: c.GPid = 0;
+    var err: ?*c.GError = null;
+    if (c.g_spawn_async(null, @ptrCast(&argv), null, c.G_SPAWN_DO_NOT_REAP_CHILD, null, null, &pid, &err) == 0) {
+        if (err) |x| c.g_error_free(x);
+        return message("Couldn't extract this file.", "The unpacking tool is missing.");
+    }
+    _ = c.g_child_watch_add(pid, &extractDone, null);
+}
+fn extractDone(pid: c.GPid, status: c_int, _: ?*anyopaque) callconv(.c) void {
+    c.g_spawn_close_pid(pid);
+    refresh();
+    if (status != 0) message("Some files couldn't be extracted.", "The archive may be damaged, password-protected or not fully downloaded.");
 }
 
 fn message(title: [:0]const u8, detail: [:0]const u8) void {
@@ -1745,6 +1796,11 @@ fn mOpenFirefox(_: ?*c.GtkMenuItem, _: ?*anyopaque) callconv(.c) void {
     defer freePaths(sel);
     for (sel) |p| if (!openInFirefox(p)) return message("Firefox isn't installed yet.", "");
 }
+fn mExtract(_: ?*c.GtkMenuItem, _: ?*anyopaque) callconv(.c) void {
+    const sel = selectedPaths();
+    defer freePaths(sel);
+    for (sel) |p| if (isArchive(p)) extractArchive(p);
+}
 fn mCut(_: ?*c.GtkMenuItem, _: ?*anyopaque) callconv(.c) void {
     doCopy(true);
 }
@@ -1855,6 +1911,9 @@ fn showItemMenu(ev: ?*const anyopaque) void {
     } else {
         menuItem(menu, "_Open", &mOpen, true);
         if (!one_dir) menuItem(menu, "Open in _Firefox", &mOpenFirefox, findFirefox() != null);
+        var any_archive = false;
+        for (sel) |p| any_archive = any_archive or isArchive(p);
+        if (any_archive) menuItem(menu, "E_xtract here", &mExtract, haveProgram(bsdtar));
         menuSep(menu);
         menuItem(menu, "Cu_t", &mCut, true);
         menuItem(menu, "_Copy", &mCopy, true);
