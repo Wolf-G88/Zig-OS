@@ -157,6 +157,12 @@ pub fn execAsUser(id: []const u8) u8 {
         _ = linux.chmod(sock.ptr, 0o770);
         allowX(sock, p.name);
     };
+    // DVD/CD drives: this account may read discs (VLC plays DVDs); nobody else
+    for ([_][:0]const u8{ "/dev/sr0", "/dev/sr1", "/dev/sr2" }) |d| {
+        std.fs.accessAbsolute(d, .{}) catch continue;
+        chown(d.ptr, 0, p.gid);
+        _ = linux.chmod(d.ptr, 0o660);
+    }
     // files in the desktop's folders (/root/Videos, ...) can be opened by path; /root itself
     // stays unlistable
     _ = linux.chmod("/root", 0o711);

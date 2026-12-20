@@ -986,6 +986,8 @@ fn openExternal(path: []const u8) void {
     const ct = c.g_content_type_guess(pz.ptr, null, 0, &uncertain);
     defer c.g_free(ct);
     const ctype = span(ct);
+    // programs (.sh, .AppImage, executables): ask, then run
+    if (isProgram(path)) return runProgram(path);
     // Plain text, notes, logs, install instructions: the Text Editor (not Firefox)
     if (isTextFile(path, ctype) and haveProgram("/usr/bin/zedit")) {
         if (spawnArgs(&.{ "/usr/bin/zedit", pz })) return;
@@ -1027,6 +1029,83 @@ fn openExternal(path: []const u8) void {
     const t = fmtZ("Don't know how to open \"{s}\".", .{disp});
     defer alloc.free(t);
     message(t, "There is no app on this computer for this kind of file.");
+}
+
+// ---------------------------------------------------------------- terminal, programs
+
+const zterm = "/usr/bin/zterm";
+
+/// Starts ARGV with DIR as its working folder.
+fn spawnIn(dir: [:0]const u8, argv: []const ?[*:0]const u8, env: ?[*:null]const ?[*:0]const u8) bool {
+    var ptrs: [10:null]?[*:0]const u8 = .{null} ** 10;
+    for (argv, 0..) |a, i| ptrs[i] = a;
+    var err: ?*c.GError = null;
+    if (c.g_spawn_async(dir.ptr, @ptrCast(&ptrs), @ptrCast(@constCast(env)), c.G_SPAWN_SEARCH_PATH, null, null, null, &err) == 0) {
+        if (err) |e| c.g_error_free(e);
+        return false;
+    }
+    return true;
+}
+
+fn openTerminalIn(dir: []const u8) void {
+    const dz = dupZ(dir);
+    defer alloc.free(dz);
+    if (!spawnIn(dz, &.{zterm}, null)) message("Couldn't open the Terminal.", "");
+}
+
+/// A file to run rather than open: shell scripts, AppImages, and files marked executable
+/// that start like a program (ELF or #!).
+fn isProgram(path: []const u8) bool {
+    var eb: [16]u8 = undefined;
+    const e = extLower(baseName(path), &eb);
+    if (std.mem.eql(u8, e, "sh") or std.mem.eql(u8, e, "appimage")) return true;
+    const st = std.fs.cwd().statFile(path) catch return false;
+    if (st.kind != .file or st.mode & 0o111 == 0) return false;
+    const f = std.fs.cwd().openFile(path, .{}) catch return false;
+    defer f.close();
+    var head: [4]u8 = undefined;
+    const n = f.readAll(&head) catch return false;
+    return (n == 4 and std.mem.eql(u8, &head, "\x7fELF")) or (n >= 2 and std.mem.eql(u8, head[0..2], "#!"));
+}
+
+/// Asks first, then runs the program from its own folder. Scripts run in a Terminal window that
+/// stays open so their messages can be read; AppImages and programs open by themselves.
+fn runProgram(path: []const u8) void {
+    const disp = displayName(baseName(path));
+    defer alloc.free(disp);
+    const t = fmtZ("Run \"{s}\"?", .{disp});
+    defer alloc.free(t);
+    if (!confirm(t, "Only run programs you trust. Programs can change files in your folders.", "Run")) return;
+    const pz = dupZ(path);
+    defer alloc.free(pz);
+    const dz = dupZ(dirName(path));
+    defer alloc.free(dz);
+    var eb: [16]u8 = undefined;
+    const e = extLower(baseName(path), &eb);
+    const st = std.fs.cwd().statFile(path) catch return message("Couldn't run this program.", "The file can't be read.");
+    const executable = st.mode & 0o111 != 0;
+    if (std.mem.eql(u8, e, "appimage")) {
+        // downloaded files are not marked runnable; AppImages unpack themselves instead of
+        // needing FUSE
+        if (!executable) _ = std.os.linux.chmod(pz.ptr, @intCast((st.mode & 0o7777) | 0o755));
+        _ = c.g_setenv("APPIMAGE_EXTRACT_AND_RUN", "1", 1);
+        if (!spawnIn(dz, &.{pz.ptr}, null)) message("Couldn't run this program.", "");
+        return;
+    }
+    const f = std.fs.cwd().openFile(path, .{}) catch return;
+    var head: [2]u8 = undefined;
+    const n = f.readAll(&head) catch 0;
+    f.close();
+    const script = std.mem.eql(u8, e, "sh") or (n == 2 and std.mem.eql(u8, &head, "#!"));
+    if (script) {
+        const ok = if (executable)
+            spawnIn(dz, &.{ zterm, "--hold", "-e", pz.ptr }, null)
+        else
+            spawnIn(dz, &.{ zterm, "--hold", "-e", "/bin/sh", pz.ptr }, null);
+        if (!ok) message("Couldn't run this program.", "");
+        return;
+    }
+    if (!spawnIn(dz, &.{pz.ptr}, null)) message("Couldn't run this program.", "It may be made for a different kind of computer.");
 }
 
 // ---------------------------------------------------------------- archives
@@ -1086,6 +1165,70 @@ fn message(title: [:0]const u8, detail: [:0]const u8) void {
     const d = c.gtk_message_dialog_new(if (open_only) null else @ptrCast(window), c.GTK_DIALOG_MODAL | c.GTK_DIALOG_DESTROY_WITH_PARENT, c.GTK_MESSAGE_INFO, c.GTK_BUTTONS_OK, "%s", title.ptr);
     c.gtk_message_dialog_format_secondary_text(@ptrCast(d), "%s", detail.ptr);
     _ = c.gtk_dialog_run(@ptrCast(d));
+    c.gtk_widget_destroy(d);
+}
+
+/// Folder size: total bytes and item count (stops counting after 200,000 items).
+fn folderSize(path: []const u8, bytes: *u64, items: *u64) void {
+    var d = std.fs.cwd().openDir(path, .{ .iterate = true }) catch return;
+    defer d.close();
+    var w = d.walk(alloc) catch return;
+    defer w.deinit();
+    while (w.next() catch null) |e| {
+        items.* += 1;
+        if (items.* > 200000) return;
+        if (e.kind == .file) {
+            const st = e.dir.statFile(e.basename) catch continue;
+            bytes.* += st.size;
+        }
+    }
+}
+
+/// Right-click > Properties: what it is, where, how big, when changed; for files, whether
+/// it may run as a program.
+fn showProperties(path: []const u8) void {
+    const st = std.fs.cwd().statFile(path) catch return message("Couldn't read this item.", "");
+    const disp = displayName(baseName(path));
+    defer alloc.free(disp);
+    var sb: [32]u8 = undefined;
+    var info: [:0]u8 = undefined;
+    const secs: i64 = @intCast(@divTrunc(st.mtime, std.time.ns_per_s));
+    var t: c.time_t = @intCast(secs);
+    var tmv: c.struct_tm = undefined;
+    _ = c.localtime_r(&t, &tmv);
+    var db: [64]u8 = undefined;
+    const dn = c.strftime(&db, db.len, "%Y-%m-%d %H:%M", &tmv);
+    const when = db[0..dn];
+    if (st.kind == .directory) {
+        var bytes: u64 = 0;
+        var items: u64 = 0;
+        folderSize(path, &bytes, &items);
+        info = fmtZ("Type: Folder\nLocation: {s}\nSize: {s} ({d} items)\nModified: {s}", .{ dirName(path), humanSize(bytes, &sb), items, when });
+    } else {
+        var eb: [16]u8 = undefined;
+        const e = extLower(baseName(path), &eb);
+        info = fmtZ("Type: {s}{s}\nLocation: {s}\nSize: {s}\nModified: {s}", .{ if (e.len > 0) e else "File", if (e.len > 0) " file" else "", dirName(path), humanSize(st.size, &sb), when });
+    }
+    defer alloc.free(info);
+    const d = c.gtk_message_dialog_new(@ptrCast(window), c.GTK_DIALOG_MODAL | c.GTK_DIALOG_DESTROY_WITH_PARENT, c.GTK_MESSAGE_OTHER, c.GTK_BUTTONS_CLOSE, "%s", disp.ptr);
+    c.gtk_message_dialog_format_secondary_text(@ptrCast(d), "%s", info.ptr);
+    var check: ?*c.GtkWidget = null;
+    if (st.kind == .file) {
+        check = c.gtk_check_button_new_with_label("Allow running this file as a program");
+        c.gtk_toggle_button_set_active(@ptrCast(check), @intFromBool(st.mode & 0o111 != 0));
+        c.gtk_box_pack_start(@ptrCast(c.gtk_message_dialog_get_message_area(@ptrCast(d))), check, 0, 0, 6);
+        c.gtk_widget_show(check);
+    }
+    _ = c.gtk_dialog_run(@ptrCast(d));
+    if (check) |cb| {
+        const want = c.gtk_toggle_button_get_active(@ptrCast(cb)) != 0;
+        if (want != (st.mode & 0o111 != 0)) {
+            const pz = dupZ(path);
+            defer alloc.free(pz);
+            const mode: u32 = @intCast(st.mode & 0o7777);
+            _ = std.os.linux.chmod(pz.ptr, if (want) mode | 0o755 else mode & ~@as(u32, 0o111));
+        }
+    }
     c.gtk_widget_destroy(d);
 }
 
@@ -1801,6 +1944,24 @@ fn mExtract(_: ?*c.GtkMenuItem, _: ?*anyopaque) callconv(.c) void {
     defer freePaths(sel);
     for (sel) |p| if (isArchive(p)) extractArchive(p);
 }
+fn mProperties(_: ?*c.GtkMenuItem, _: ?*anyopaque) callconv(.c) void {
+    const sel = selectedPaths();
+    defer freePaths(sel);
+    if (sel.len >= 1) showProperties(sel[0]);
+}
+fn mTerminalHere(_: ?*c.GtkMenuItem, _: ?*anyopaque) callconv(.c) void {
+    const sel = selectedPaths();
+    defer freePaths(sel);
+    if (sel.len == 1) {
+        if (std.fs.cwd().statFile(sel[0])) |st| {
+            if (st.kind == .directory) return openTerminalIn(sel[0]);
+        } else |_| {}
+    }
+    openTerminalIn(cwd);
+}
+fn mTerminalCwd(_: ?*c.GtkMenuItem, _: ?*anyopaque) callconv(.c) void {
+    openTerminalIn(cwd);
+}
 fn mCut(_: ?*c.GtkMenuItem, _: ?*anyopaque) callconv(.c) void {
     doCopy(true);
 }
@@ -1918,11 +2079,14 @@ fn showItemMenu(ev: ?*const anyopaque) void {
         menuItem(menu, "Cu_t", &mCut, true);
         menuItem(menu, "_Copy", &mCopy, true);
         if (one_dir) menuItem(menu, "_Paste into folder", &mPasteInto, clipboard.items.len > 0);
+        if (one_dir) menuItem(menu, "Open _Terminal here", &mTerminalHere, haveProgram(zterm));
         menuSep(menu);
         menuItem(menu, "Re_name…", &mRename, sel.len == 1);
         if (one_image) menuItem(menu, "Set as _wallpaper", &mSetWallpaper, true);
         menuSep(menu);
         menuItem(menu, "Move to _Trash", &mTrash, true);
+        menuSep(menu);
+        menuItem(menu, "P_roperties", &mProperties, sel.len == 1);
     }
     c.gtk_widget_show_all(menu);
     gtk_menu_popup_at_pointer(menu, ev);
@@ -1941,6 +2105,7 @@ fn showBackgroundMenu(ev: ?*const anyopaque) void {
     } else {
         menuItem(menu, "New _Folder…", &mNewFolder, true);
         menuItem(menu, "_Paste", &mPaste, clipboard.items.len > 0);
+        menuItem(menu, "Open _Terminal here", &mTerminalCwd, haveProgram(zterm));
         menuSep(menu);
         menuItem(menu, "Select _All", &mSelectAll, true);
     }
@@ -2386,6 +2551,7 @@ fn onMenuBtn(btn: ?*c.GtkButton, _: ?*anyopaque) callconv(.c) void {
     const menu = c.gtk_menu_new().?;
     menuItem(menu, "New _Folder…", &mNewFolder, !inTrash());
     menuItem(menu, "_Paste", &mPaste, clipboard.items.len > 0 and !inTrash());
+    menuItem(menu, "Open _Terminal here", &mTerminalCwd, !inTrash() and !inComputer() and haveProgram(zterm));
     menuSep(menu);
     menuItem(menu, "Sort by _name", &mSortName, sort_mode != .name);
     menuItem(menu, "Sort by _date (newest first)", &mSortDate, sort_mode != .date);

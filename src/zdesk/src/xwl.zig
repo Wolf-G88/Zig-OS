@@ -2,18 +2,28 @@
 //! that have no Wayland mode) open on the Zig OS desktop. Xwayland starts only when the
 //! first such app connects (lazy), so it costs nothing until then.
 //!
-//! X windows have no title bar of their own here, so big ones open maximized and small
-//! ones centered. Alt+F4 closes them; Alt+drag moves them.
+//! X apps don't draw a title bar themselves, so zdesk draws one (Minimize + Close; drag to
+//! move, double-click to maximize) unless the app asks for none (Steam and others that draw
+//! their own). Big windows open maximized, small ones centered. Alt+F4 closes; Alt+drag moves.
 const std = @import("std");
 const c = @import("c.zig").c;
 const m = @import("main.zig");
 const S = m.S;
+const gfx = @import("gfx.zig");
 const alloc = std.heap.c_allocator;
 
 const XView = struct {
     xs: *c.struct_wlr_xwayland_surface,
-    tree: ?*c.struct_wlr_scene_tree = null,
-    x: i32 = 0,
+    tree: ?*c.struct_wlr_scene_tree = null, // frame: title bar + the app's surfaces
+    stree: ?*c.struct_wlr_scene_tree = null,
+    bar: ?*c.struct_wlr_scene_buffer = null,
+    bar_w: i32 = 0,
+    bar_focused: bool = false,
+    minimized: bool = false,
+    last_click: u32 = 0,
+    commit: c.struct_wl_listener = undefined,
+    set_title: c.struct_wl_listener = undefined,
+    x: i32 = 0, // the app's own top-left (below the title bar)
     y: i32 = 0,
     maximized: bool = false,
     associate: c.struct_wl_listener = undefined,
@@ -35,6 +45,67 @@ var l_new: c.struct_wl_listener = undefined;
 var views: [64]?*XView = [_]?*XView{null} ** 64;
 pub var grab: ?*XView = null;
 var grab_off: [2]f64 = .{ 0, 0 };
+
+pub const bar_h: i32 = 32;
+const btn_w: i32 = 44;
+
+fn decorated(xs: *c.struct_wlr_xwayland_surface) bool {
+    return !xs.override_redirect and xs.decorations == c.WLR_XWAYLAND_SURFACE_DECORATIONS_ALL;
+}
+fn barH(v: *XView) i32 {
+    return if (v.bar != null) bar_h else 0;
+}
+/// Highest the app's top edge may sit when not maximized: title bar clear of the clock corner.
+fn minTop(v: *XView) i32 {
+    return if (v.bar != null) m.status_h + 16 + bar_h else 0;
+}
+fn place(v: *XView) void {
+    if (v.tree) |t| c.wlr_scene_node_set_position(&t.node, v.x, v.y - barH(v));
+}
+fn focused(v: *XView) bool {
+    return v.xs.surface != null and S.seat.keyboard_state.focused_surface == v.xs.surface;
+}
+
+fn drawBar(v: *XView) void {
+    const bar = v.bar orelse return;
+    const w: i32 = @max(@as(i32, v.xs.width), 3 * btn_w);
+    const foc = focused(v);
+    const pb = m.newPixBuf(w, bar_h) catch return;
+    const bg = if (foc) gfx.rgba(38, 42, 52, 255) else gfx.rgba(58, 62, 72, 255);
+    pb.canvas.rect(0, 0, w, bar_h, bg);
+    const fcol = if (foc) m.text_col else m.dim_col;
+    const title: []const u8 = if (v.xs.title) |t| std.mem.span(t) else if (v.xs.class) |t| std.mem.span(t) else "Window";
+    // keep the title clear of the buttons
+    var n = title.len;
+    while (n > 0 and m.font.small.textWidth(title[0..n]) > w - 2 * btn_w - 20) n -= 1;
+    m.font.small.draw(&pb.canvas, 12, @divTrunc(bar_h - m.font.small.h, 2), title[0..n], fcol);
+    // Minimize (a dash) and Close (an X); no Maximize button (double-click the bar)
+    const cy: f32 = @floatFromInt(@divTrunc(bar_h, 2));
+    const mx: f32 = @floatFromInt(w - 2 * btn_w + @divTrunc(btn_w, 2));
+    pb.canvas.line(mx - 6, cy + 5, mx + 6, cy + 5, 1.6, fcol);
+    const cx: f32 = @floatFromInt(w - btn_w + @divTrunc(btn_w, 2));
+    pb.canvas.line(cx - 6, cy - 6, cx + 6, cy + 6, 1.6, fcol);
+    pb.canvas.line(cx - 6, cy + 6, cx + 6, cy - 6, 1.6, fcol);
+    v.bar_w = w;
+    v.bar_focused = foc;
+    c.wlr_scene_buffer_set_buffer(bar, &pb.base);
+    c.wlr_buffer_drop(&pb.base);
+}
+
+fn onCommit(l: [*c]c.struct_wl_listener, _: ?*anyopaque) callconv(.c) void {
+    const v: *XView = @fieldParentPtr("commit", @as(*c.struct_wl_listener, @ptrCast(l)));
+    if (v.bar != null and (@as(i32, v.xs.width) != v.bar_w and v.xs.width >= 3 * btn_w or focused(v) != v.bar_focused)) drawBar(v);
+}
+fn onSetTitle(l: [*c]c.struct_wl_listener, _: ?*anyopaque) callconv(.c) void {
+    const v: *XView = @fieldParentPtr("set_title", @as(*c.struct_wl_listener, @ptrCast(l)));
+    if (v.bar != null) drawBar(v);
+    m.xwlChanged();
+}
+
+/// Redraws every title bar whose focus look is stale (keyboard moved to another window).
+pub fn refreshBars() void {
+    for (views) |slot| if (slot) |v| if (v.bar != null and v.tree != null and focused(v) != v.bar_focused) drawBar(v);
+}
 
 fn listen(sig: *c.struct_wl_signal, l: *c.struct_wl_listener, f: *const fn ([*c]c.struct_wl_listener, ?*anyopaque) callconv(.c) void) void {
     l.notify = f;
@@ -100,8 +171,22 @@ fn onMap(l: [*c]c.struct_wl_listener, _: ?*anyopaque) callconv(.c) void {
     const v: *XView = @fieldParentPtr("map", @as(*c.struct_wl_listener, @ptrCast(l)));
     const xs = v.xs;
     const surf = xs.surface orelse return;
-    v.tree = c.wlr_scene_subsurface_tree_create(S.view_tree, surf);
+    v.tree = c.wlr_scene_tree_create(S.view_tree);
     if (v.tree == null) return;
+    v.stree = c.wlr_scene_subsurface_tree_create(v.tree.?, surf);
+    if (v.stree == null) {
+        c.wlr_scene_node_destroy(&v.tree.?.node);
+        v.tree = null;
+        return;
+    }
+    v.minimized = false;
+    if (decorated(xs)) {
+        v.bar = c.wlr_scene_buffer_create(v.tree.?, null);
+        c.wlr_scene_node_set_position(&v.stree.?.node, 0, bar_h);
+        drawBar(v);
+    }
+    listen(&surf.*.events.commit, &v.commit, onCommit);
+    listen(&xs.events.set_title, &v.set_title, onSetTitle);
     if (xs.override_redirect) {
         // menus, tooltips: the app places them itself
         v.x = xs.x;
@@ -113,14 +198,15 @@ fn onMap(l: [*c]c.struct_wl_listener, _: ?*anyopaque) callconv(.c) void {
         if (big) {
             setMax(v, true);
         } else {
+            const bh = barH(v);
             const cw = @min(w, S.screen_w);
-            const ch = @min(h, S.screen_h);
+            const ch = @min(h, S.screen_h - minTop(v) - m.dockSpace());
             v.x = @max(0, @divTrunc(S.screen_w - cw, 2));
-            v.y = @max(0, @divTrunc(S.screen_h - m.dockSpace() - ch, 2));
+            v.y = @max(minTop(v), @divTrunc(S.screen_h - m.dockSpace() - ch - bh, 2) + bh);
             c.wlr_xwayland_surface_configure(xs, @intCast(v.x), @intCast(v.y), @intCast(cw), @intCast(ch));
         }
     }
-    c.wlr_scene_node_set_position(&v.tree.?.node, v.x, v.y);
+    place(v);
     if (!xs.override_redirect or c.wlr_xwayland_or_surface_wants_focus(xs)) focus(v);
     m.xwlChanged();
 }
@@ -129,18 +215,23 @@ fn setMax(v: *XView, on: bool) void {
     v.maximized = on;
     if (on) {
         v.x = 0;
-        v.y = 0;
-        c.wlr_xwayland_surface_configure(v.xs, 0, 0, @intCast(S.screen_w), @intCast(S.screen_h));
+        v.y = barH(v);
+        c.wlr_xwayland_surface_configure(v.xs, 0, @intCast(v.y), @intCast(S.screen_w), @intCast(S.screen_h - v.y));
     }
     c.wlr_xwayland_surface_set_maximized(v.xs, on);
-    if (v.tree) |t| c.wlr_scene_node_set_position(&t.node, v.x, v.y);
+    place(v);
 }
 
 fn onUnmap(l: [*c]c.struct_wl_listener, _: ?*anyopaque) callconv(.c) void {
     const v: *XView = @fieldParentPtr("unmap", @as(*c.struct_wl_listener, @ptrCast(l)));
     if (grab == v) grab = null;
+    c.wl_list_remove(&v.commit.link);
+    c.wl_list_remove(&v.set_title.link);
     if (v.tree) |t| c.wlr_scene_node_destroy(&t.node);
     v.tree = null;
+    v.stree = null;
+    v.bar = null;
+    v.minimized = false;
     const was_focused = v.xs.surface != null and S.seat.keyboard_state.focused_surface == v.xs.surface;
     if (was_focused) {
         // give the keyboard to the X window it belonged to, else the last normal window
@@ -155,7 +246,7 @@ fn onUnmap(l: [*c]c.struct_wl_listener, _: ?*anyopaque) callconv(.c) void {
 
 fn topX(skip: *XView) ?*XView {
     for (views) |slot| if (slot) |o| {
-        if (o != skip and o.tree != null and !o.xs.override_redirect) return o;
+        if (o != skip and o.tree != null and !o.minimized and !o.xs.override_redirect) return o;
     };
     return null;
 }
@@ -194,7 +285,7 @@ fn onRequestConfigure(l: [*c]c.struct_wl_listener, data: ?*anyopaque) callconv(.
         return;
     }
     if (v.maximized) {
-        c.wlr_xwayland_surface_configure(v.xs, 0, 0, @intCast(S.screen_w), @intCast(S.screen_h));
+        c.wlr_xwayland_surface_configure(v.xs, 0, @intCast(v.y), @intCast(S.screen_w), @intCast(S.screen_h - v.y));
         return;
     }
     // a mapped window resizing itself: keep it where we put it
@@ -217,17 +308,21 @@ fn onRequestMaximize(l: [*c]c.struct_wl_listener, _: ?*anyopaque) callconv(.c) v
     const want = v.xs.maximized_horz or v.xs.maximized_vert or v.xs.fullscreen;
     if (want != v.maximized) {
         if (!want) {
-            const w = @min(@as(i32, v.xs.width), S.screen_w - 120);
-            const h = @min(@as(i32, v.xs.height), S.screen_h - 160);
-            v.x = @divTrunc(S.screen_w - w, 2);
-            v.y = @divTrunc(S.screen_h - m.dockSpace() - h, 2);
-            c.wlr_xwayland_surface_configure(v.xs, @intCast(v.x), @intCast(v.y), @intCast(w), @intCast(h));
-            v.maximized = false;
-            c.wlr_xwayland_surface_set_maximized(v.xs, false);
-            if (v.tree) |t| c.wlr_scene_node_set_position(&t.node, v.x, v.y);
+            unmaximize(v);
         } else setMax(v, true);
     }
     m.xwlChanged();
+}
+
+fn unmaximize(v: *XView) void {
+    const w = @min(@as(i32, v.xs.width), S.screen_w - 120);
+    const h = @min(@as(i32, v.xs.height), S.screen_h - minTop(v) - m.dockSpace());
+    v.x = @divTrunc(S.screen_w - w, 2);
+    v.y = @max(minTop(v), @divTrunc(S.screen_h - m.dockSpace() - h - barH(v), 2) + barH(v));
+    c.wlr_xwayland_surface_configure(v.xs, @intCast(v.x), @intCast(v.y), @intCast(w), @intCast(h));
+    v.maximized = false;
+    c.wlr_xwayland_surface_set_maximized(v.xs, false);
+    place(v);
 }
 
 fn onSetGeometry(l: [*c]c.struct_wl_listener, _: ?*anyopaque) callconv(.c) void {
@@ -235,12 +330,17 @@ fn onSetGeometry(l: [*c]c.struct_wl_listener, _: ?*anyopaque) callconv(.c) void 
     if (!v.xs.override_redirect) return;
     v.x = v.xs.x;
     v.y = v.xs.y;
-    if (v.tree) |t| c.wlr_scene_node_set_position(&t.node, v.x, v.y);
+    place(v);
 }
 
 fn focus(v: *XView) void {
     const surf = v.xs.surface orelse return;
     if (!S.view_tree.node.enabled) c.wlr_scene_node_set_enabled(&S.view_tree.node, true);
+    if (v.minimized) {
+        v.minimized = false;
+        if (v.tree) |t| c.wlr_scene_node_set_enabled(&t.node, true);
+        m.xwlChanged();
+    }
     const prev = S.seat.keyboard_state.focused_surface;
     if (prev != null and prev != surf) {
         m.deactivateSurface(prev);
@@ -252,6 +352,7 @@ fn focus(v: *XView) void {
     if (c.wlr_seat_get_keyboard(S.seat)) |kb| {
         c.wlr_seat_keyboard_notify_enter(S.seat, surf, &kb.*.keycodes, kb.*.num_keycodes, &kb.*.modifiers);
     }
+    refreshBars();
     m.updateChrome();
 }
 
@@ -297,7 +398,79 @@ pub fn beginMove(surf: *c.struct_wlr_surface) bool {
 pub fn moveGrab() void {
     const v = grab orelse return;
     v.x = @intFromFloat(S.cursor.x - grab_off[0]);
-    v.y = @max(0, @as(i32, @intFromFloat(S.cursor.y - grab_off[1])));
-    if (v.tree) |t| c.wlr_scene_node_set_position(&t.node, v.x, v.y);
+    v.y = @max(barH(v), @as(i32, @intFromFloat(S.cursor.y - grab_off[1])));
+    place(v);
     c.wlr_xwayland_surface_configure(v.xs, @intCast(v.x), @intCast(v.y), v.xs.width, v.xs.height);
+}
+
+fn minimize(v: *XView) void {
+    if (v.tree == null or v.minimized) return;
+    v.minimized = true;
+    c.wlr_scene_node_set_enabled(&v.tree.?.node, false);
+    if (focused(v)) {
+        c.wlr_xwayland_surface_activate(v.xs, false);
+        if (topX(v)) |o| focus(o) else m.focusTopView();
+    }
+    m.xwlChanged();
+}
+
+/// A press on one of our title bars (the topmost thing under the pointer). True when handled.
+pub fn barPress(lx: f64, ly: f64, time: u32) bool {
+    var dx: f64 = 0;
+    var dy: f64 = 0;
+    const node = c.wlr_scene_node_at(&S.scene.tree.node, lx, ly, &dx, &dy) orelse return false;
+    if (node.*.type != c.WLR_SCENE_NODE_BUFFER) return false;
+    const v = blk: {
+        for (views) |slot| if (slot) |o| if (o.bar) |b| if (&b.node == node) break :blk o;
+        return false;
+    };
+    const w: f64 = @floatFromInt(v.bar_w);
+    if (dx >= w - @as(f64, @floatFromInt(btn_w))) {
+        c.wlr_xwayland_surface_close(v.xs);
+        return true;
+    }
+    if (dx >= w - 2 * @as(f64, @floatFromInt(btn_w))) {
+        minimize(v);
+        return true;
+    }
+    focus(v);
+    if (time -% v.last_click < 500) {
+        v.last_click = 0;
+        if (v.maximized) unmaximize(v) else setMax(v, true);
+        m.xwlChanged();
+        return true;
+    }
+    v.last_click = time;
+    if (v.maximized) return true;
+    grab = v;
+    grab_off = .{ S.cursor.x - @as(f64, @floatFromInt(v.x)), S.cursor.y - @as(f64, @floatFromInt(v.y)) };
+    return true;
+}
+
+/// X windows for the dock: normal top-level windows (with or without our bar).
+pub fn dockViews(out: []*anyopaque) usize {
+    var n: usize = 0;
+    for (views) |slot| if (slot) |v| {
+        if (n >= out.len) break;
+        if (v.tree == null or v.xs.override_redirect or v.xs.parent != null) continue;
+        out[n] = v;
+        n += 1;
+    };
+    return n;
+}
+pub fn viewTitle(p: *anyopaque) []const u8 {
+    const v: *XView = @ptrCast(@alignCast(p));
+    if (v.xs.title) |t| return std.mem.span(t);
+    if (v.xs.class) |t| return std.mem.span(t);
+    return "Window";
+}
+pub fn isMinimized(p: *anyopaque) bool {
+    const v: *XView = @ptrCast(@alignCast(p));
+    return v.minimized;
+}
+/// Dock icon click: restore, bring forward, or (when already in front) minimize.
+pub fn dockClick(p: *anyopaque) void {
+    const v: *XView = @ptrCast(@alignCast(p));
+    if (!v.minimized and focused(v)) return minimize(v);
+    focus(v);
 }

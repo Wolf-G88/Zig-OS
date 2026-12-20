@@ -79,7 +79,8 @@ EOF
 echo "== Ubuntu packages"
 P=$B/pkg; mkdir -p "$P"
 (cd "$DL" && for p in yaru-theme-icon librsvg2-2 librsvg2-common shim-signed linux-firmware-amd-graphics \
-     linux-firmware-qualcomm-wireless linux-firmware-marvell-wireless linux-firmware-misc libarchive-tools; do
+     linux-firmware-qualcomm-wireless linux-firmware-marvell-wireless linux-firmware-misc libarchive-tools \
+     bash coreutils sed mawk findutils diffutils psmisc less nano procps curl libcurl4t64 file libmagic1t64 libmagic-mgc libattr1; do
    ls ${p}_*.deb >/dev/null 2>&1 || apt-get download -q "$p" 2>&1 | grep -v '^W:' || true
    dpkg-deb -x ${p}_*.deb "$P"
  done)
@@ -91,6 +92,19 @@ gtk-update-icon-cache -q -f -t "$US/share/icons/Yaru"
 # archives: tar / unzip in the terminal, "Extract here" in Files (uses the ISO's libarchive)
 cp "$P/usr/bin/bsdtar" "$P/usr/bin/bsdunzip" "$P/usr/bin/bsdcat" "$US/bin/"
 ln -sf bsdtar "$US/bin/tar"; ln -sf bsdunzip "$US/bin/unzip"
+# standard terminal tools (bash, sed, awk, find, date, df, diff, curl, nano, ...): only names
+# zigbox does not provide, so /bin (zigbox, first in PATH) keeps its own versions
+for f in "$P"/usr/bin/* "$P"/usr/sbin/*; do
+  n=${f##*/}; d=${f%/*}; d=${d#$P/usr}
+  [ -f "$f" ] && [ ! -L "$f" ] || continue
+  [ -e "$B/initrd/bin/$n" ] && continue
+  [ -e "$US$d/$n" ] || cp "$f" "$US$d/$n"
+done
+for so in libattr.so.1 libcurl.so.4 libmagic.so.1; do
+  [ -e "$US/lib/x86_64-linux-gnu/$so" ] || cp -L "$P/usr/lib/x86_64-linux-gnu/$so" "$US/lib/x86_64-linux-gnu/$so"
+done
+mkdir -p "$US/lib/file" "$US/share/misc"; cp "$P/usr/lib/file/magic.mgc" "$US/lib/file/"; ln -sf ../../lib/file/magic.mgc "$US/share/misc/magic.mgc"
+ln -sf mawk "$US/bin/awk"; ln -sf /usr/bin/bash "$B/initrd/bin/bash"
 # SVG support for icons (librsvg + its gdk-pixbuf loader)
 L=usr/lib/x86_64-linux-gnu
 cp -a "$P/$L/librsvg-2.so.2"* "$US/lib/x86_64-linux-gnu/"

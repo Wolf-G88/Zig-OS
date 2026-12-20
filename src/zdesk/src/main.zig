@@ -251,7 +251,7 @@ const dock_items = [_]Action{ .settings, .terminal, .firefox, .files, .store };
 
 /// Dock = fixed app icons + one icon per open window of any other app (store apps,
 /// GParted, ...), so minimized windows always have a way back.
-const DockEnt = struct { action: Action, view: ?*View = null };
+const DockEnt = struct { action: Action, view: ?*View = null, xv: ?*anyopaque = null };
 var dock_ents: [24]DockEnt = undefined;
 var dock_n: usize = 0;
 
@@ -272,6 +272,14 @@ fn buildDockEnts() void {
         dock_ents[dock_n] = .{ .action = .none, .view = v };
         dock_n += 1;
     };
+    // X apps (VLC, ...): one icon each so a minimized one always has a way back
+    var xs: [12]*anyopaque = undefined;
+    const nx = xwl.dockViews(&xs);
+    for (xs[0..nx]) |xv| {
+        if (dock_n >= dock_ents.len) break;
+        dock_ents[dock_n] = .{ .action = .none, .xv = xv };
+        dock_n += 1;
+    }
 }
 fn viewTitle(v: *View) []const u8 {
     if (v.toplevel.title) |t| return std.mem.span(t);
@@ -280,8 +288,10 @@ fn viewTitle(v: *View) []const u8 {
 }
 fn drawWindowIcon(cv: *gfx.Canvas, v: *View, x: i32, y: i32, sz: i32) void {
     if (v.toplevel.app_id) |aid| if (icons.draw(cv, std.mem.span(aid), x + 2, y + 2, sz - 4)) return;
+    drawLetterIcon(cv, viewTitle(v), x, y, sz);
+}
+fn drawLetterIcon(cv: *gfx.Canvas, t: []const u8, x: i32, y: i32, sz: i32) void {
     cv.roundRect(x + 2, y + 2, sz - 4, sz - 4, 10, gfx.rgba(70, 110, 200, 255));
-    const t = viewTitle(v);
     if (t.len > 0) {
         var up: [1]u8 = .{std.ascii.toUpper(t[0])};
         const tw = font.small.textWidth(&up);
@@ -290,6 +300,7 @@ fn drawWindowIcon(cv: *gfx.Canvas, v: *View, x: i32, y: i32, sz: i32) void {
 }
 fn dockClick(i: usize) void {
     const e = dock_ents[i];
+    if (e.xv) |xv| return xwl.dockClick(xv);
     if (e.view) |v| {
         // like Windows: clicking the active window's icon minimizes it
         if (!v.minimized and focusedView() == v) minimize(v) else focusView(v, v.toplevel.base.*.surface);
@@ -390,7 +401,10 @@ fn drawDock() void {
             }
             pb.canvas.roundRect(x - 5, iy - 3, dock_icon + 10, dock_icon + 6, 12, gfx.rgba(255, 255, 255, alpha));
         }
-        if (ent.view) |v| {
+        if (ent.xv) |xv| {
+            drawLetterIcon(&pb.canvas, xwl.viewTitle(xv), x, iy, dock_icon);
+            pb.canvas.disc(@floatFromInt(x + @divTrunc(dock_icon, 2)), @floatFromInt(dock_h - 5), 2.5, if (xwl.isMinimized(xv)) dim_col else text_col);
+        } else if (ent.view) |v| {
             drawWindowIcon(&pb.canvas, v, x, iy, dock_icon);
             pb.canvas.disc(@floatFromInt(x + @divTrunc(dock_icon, 2)), @floatFromInt(dock_h - 5), 2.5, if (v.minimized) dim_col else text_col);
         } else {
@@ -1240,6 +1254,7 @@ fn focusView(view: *View, surface: *c.struct_wlr_surface) void {
         S.z_next += 1;
     }
     defer updateChrome();
+    defer xwl.refreshBars();
     const prev = S.seat.keyboard_state.focused_surface;
     if (prev == surface) {
         c.wlr_scene_node_raise_to_top(&view.tree.node);
@@ -1920,7 +1935,7 @@ fn onTip(_: ?*anyopaque) callconv(.c) c_int {
     if (S.hover_dock >= 0 and !S.menu.visible()) {
         const ent = dock_ents[@intCast(S.hover_dock)];
         const a = ent.action;
-        text = if (ent.view) |v| viewTitle(v) else switch (a) {
+        text = if (ent.xv) |xv| xwl.viewTitle(xv) else if (ent.view) |v| viewTitle(v) else switch (a) {
             .settings => "Apps",
             .terminal => "Terminal",
             .firefox => if (isLaunching(.firefox)) "Firefox is starting..." else "Firefox web browser",
@@ -2065,6 +2080,11 @@ fn cursorButton(_: [*c]c.struct_wl_listener, data: ?*anyopaque) callconv(.c) voi
         return;
     }
     S.super_tap = false;
+    // title bars zdesk draws on X windows (VLC, ...)
+    if (ev.button == 0x110 and xwl.barPress(S.cursor.x, S.cursor.y, ev.time_msec)) {
+        updateChrome();
+        return;
+    }
     if (uiClick(S.cursor.x, S.cursor.y, ev.button)) {
         updateChrome();
         return;
@@ -2216,6 +2236,7 @@ pub fn dockSpace() i32 {
     return dock_h + 20;
 }
 pub fn xwlChanged() void {
+    drawDock();
     updateChrome();
 }
 pub fn focusTopView() void {
