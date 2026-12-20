@@ -1093,12 +1093,20 @@ fn runProgram(path: []const u8) void {
         return;
     }
     const f = std.fs.cwd().openFile(path, .{}) catch return;
-    var head: [2]u8 = undefined;
+    var head: [128]u8 = undefined;
     const n = f.readAll(&head) catch 0;
     f.close();
-    const script = std.mem.eql(u8, e, "sh") or (n == 2 and std.mem.eql(u8, &head, "#!"));
+    const has_bang = n >= 2 and std.mem.eql(u8, head[0..2], "#!");
+    const script = std.mem.eql(u8, e, "sh") or has_bang;
     if (script) {
-        const ok = if (executable)
+        // shell scripts (#!/bin/sh, #!/bin/bash, #!/usr/bin/env bash, or none) run with bash,
+        // which runs what Linux apps' launch scripts expect; other #! lines (python, ...) as written
+        const line = if (has_bang) std.mem.sliceTo(head[2..n], '\n') else "";
+        const shell_script = !has_bang or std.mem.endsWith(u8, std.mem.trimRight(u8, line, " \r"), "sh") or
+            std.mem.indexOf(u8, line, "bash") != null;
+        const ok = if (shell_script and haveProgram("/usr/bin/bash"))
+            spawnIn(dz, &.{ zterm, "--hold", "-e", "/usr/bin/bash", pz.ptr }, null)
+        else if (executable)
             spawnIn(dz, &.{ zterm, "--hold", "-e", pz.ptr }, null)
         else
             spawnIn(dz, &.{ zterm, "--hold", "-e", "/bin/sh", pz.ptr }, null);

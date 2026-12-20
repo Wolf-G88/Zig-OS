@@ -127,9 +127,10 @@ add_fw() { # copy, store uncompressed (squashfs packs it better)
   if [ -L "$F/$rel" ]; then t=$(readlink "$F/$rel"); ln -sfn "${t%.zst}" "$FW/${rel%.zst}"
   else case $rel in *.zst) zstd -dqf "$F/$rel" -o "$FW/${rel%.zst}";; *) cp "$F/$rel" "$FW/$rel";; esac; fi
 }
-# AMD: laptop/desktop GPUs from 2014 on (older ones use radeon); not server, RDNA4 or Radeon VII cards
+# AMD: laptop/desktop GPUs from 2014 on (older ones use radeon); not server, RDNA4, Radeon VII,
+# Vega 56/64, RX 6800/6900 desktop cards or Kaby Lake-G (keeps the ISO under the 500 MiB file limit)
 (cd "$F" && find amdgpu mrvl ath9k_htc htc_7010.fw.zst htc_9271.fw.zst carl9170-1.fw.zst \( -type f -o -type l \) \
-   | grep -vE '^amdgpu/(aldebaran|arcturus|gc_9_4_3|psp_13_0_6|psp_13_0_14|sdma_4_4_2|vcn_4_0_3|cyan_skillfish|gc_12|psp_14|smu_14|sdma_7|vcn_5|dcn_4_0|vega20|navi12|tahiti|pitcairn|verde|oland|hainan|bonaire|hawaii|kaveri|kabini|mullins)' \
+   | grep -vE '^amdgpu/(aldebaran|arcturus|gc_9_4_3|psp_13_0_6|psp_13_0_14|sdma_4_4_2|vcn_4_0_3|cyan_skillfish|gc_12|psp_14|smu_14|sdma_7|vcn_5|dcn_4_0|vega20|vega10|vega12|vegam|sienna_cichlid|navi12|tahiti|pitcairn|verde|oland|hainan|bonaire|hawaii|kaveri|kabini|mullins)' \
    | grep -vE '^mrvl/(cpt|prestera)') | while read -r f; do add_fw "$f"; done
 
 echo "== boot-critical disk drivers in the initramfs"
