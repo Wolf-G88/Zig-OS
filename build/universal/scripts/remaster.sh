@@ -129,6 +129,8 @@ echo "$BUILD_ID" > "$R/etc/zigos/build-id"
 echo "$BUILD_ID" > "$B/iso/zigos/build-id"
 
 echo "== pack"
+# BIOS start: VESA mode for the generic framebuffer when no graphics driver fits (UEFI has GOP)
+grep -q "vga=791" "$B/iso/boot/isolinux/isolinux.cfg" || sed -i "s|^  APPEND |  APPEND vga=791 |" "$B/iso/boot/isolinux/isolinux.cfg"
 rm -f "$B/iso/zigos/usr.sqfs"
 mksquashfs "$US" "$B/iso/zigos/usr.sqfs" -comp zstd -Xcompression-level 19 -b 1M -no-progress -quiet -all-root
 (cd "$R" && find . | LC_ALL=C sort | cpio -o -H newc --quiet -R 0:0) | zstd -q -19 -T0 -f -o "$B/iso/boot/initrd.zst"

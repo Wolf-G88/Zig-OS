@@ -20,6 +20,10 @@ const fb_efi = "/usr/lib/zigos/fbx64.efi";
 pub const mbr = "/usr/lib/syslinux/mbr/gptmbr.bin";
 const safe_opts = "nomodeset ZIGOS_SAFE=1";
 const cmdline = "root=PARTLABEL=zigos-root rw quiet loglevel=3 net.ifnames=0 firmware_class.path=/var/lib/zigos/firmware";
+/// BIOS start only: switch the screen to a standard VESA mode (1024x768) before Linux starts, so the
+/// desktop shows on the generic framebuffer (simpledrm) on PCs with no graphics driver. UEFI PCs get
+/// the same from the firmware's own framebuffer (GOP).
+const bios_vga = "vga=791";
 
 pub fn available() bool {
     return sys.exists(kernel) and sys.exists(initrd) and sys.exists("/usr/bin/extlinux") and sys.exists(mbr) and sys.exists(sdboot) and sys.exists(grub_efi);
@@ -43,8 +47,8 @@ pub fn install(comptime espdir: []const u8, fallback: bool) bool {
     sys.mkdirs(espdir ++ "/syslinux", 0o755);
     if (!inst.copyFile(kernel, espdir ++ "/zigos/vmlinuz") or !inst.copyFile(initrd, espdir ++ "/zigos/initrd.zst")) return false;
     // Hold Shift while it starts for the boot: prompt, then type "safe" (basic graphics, no add-ons).
-    const cfg = "DEFAULT zigos\nPROMPT 0\nTIMEOUT 0\nLABEL zigos\n  KERNEL /zigos/vmlinuz\n  INITRD /zigos/initrd.zst\n  APPEND " ++ cmdline ++ "\n" ++
-        "LABEL safe\n  KERNEL /zigos/vmlinuz\n  INITRD /zigos/initrd.zst\n  APPEND " ++ cmdline ++ " " ++ safe_opts ++ "\n";
+    const cfg = "DEFAULT zigos\nPROMPT 0\nTIMEOUT 0\nLABEL zigos\n  KERNEL /zigos/vmlinuz\n  INITRD /zigos/initrd.zst\n  APPEND " ++ cmdline ++ " " ++ bios_vga ++ "\n" ++
+        "LABEL safe\n  KERNEL /zigos/vmlinuz\n  INITRD /zigos/initrd.zst\n  APPEND " ++ cmdline ++ " " ++ safe_opts ++ " " ++ bios_vga ++ "\n";
     const fd = sys.open(espdir ++ "/syslinux/syslinux.cfg", .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true }, 0o644) orelse return false;
     sys.writeAll(fd, cfg);
     _ = std.os.linux.close(fd);
