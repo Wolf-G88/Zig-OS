@@ -73,9 +73,9 @@ P=$B/pkg; mkdir -p "$P"
    ls ${p}_*.deb >/dev/null 2>&1 || apt-get download -q "$p" 2>&1 | grep -v '^W:' || true
    dpkg-deb -x ${p}_*.deb "$P"
  done)
-# icon theme (GTK asks for Yaru) without its cursors and double-size copies
+# icon theme (GTK asks for Yaru) without its cursors, double-size and 256 px copies
 rm -rf "$US/share/icons/Yaru"; cp -a "$P/usr/share/icons/Yaru" "$US/share/icons/Yaru"
-rm -rf "$US/share/icons/Yaru/cursors" "$US/share/icons/Yaru/cursor.theme" "$US/share/icons/Yaru/"*@2x
+rm -rf "$US/share/icons/Yaru/cursors" "$US/share/icons/Yaru/cursor.theme" "$US/share/icons/Yaru/"*@2x "$US/share/icons/Yaru/256x256"
 gtk-update-icon-cache -q -f -t "$US/share/icons/Yaru"
 [ -d "$US/share/icons/hicolor" ] && gtk-update-icon-cache -q -f -t "$US/share/icons/hicolor" || true
 # SVG support for icons (librsvg + its gdk-pixbuf loader)
@@ -100,8 +100,9 @@ add_fw() { # copy, store uncompressed (squashfs packs it better)
   if [ -L "$F/$rel" ]; then t=$(readlink "$F/$rel"); ln -sfn "${t%.zst}" "$FW/${rel%.zst}"
   else case $rel in *.zst) zstd -dqf "$F/$rel" -o "$FW/${rel%.zst}";; *) cp "$F/$rel" "$FW/$rel";; esac; fi
 }
+# AMD: laptop/desktop GPUs from 2014 on (older ones use radeon); not server, RDNA4 or Radeon VII cards
 (cd "$F" && find amdgpu mrvl ath9k_htc htc_7010.fw.zst htc_9271.fw.zst carl9170-1.fw.zst \( -type f -o -type l \) \
-   | grep -vE '^amdgpu/(aldebaran|arcturus|gc_9_4_3|psp_13_0_6|psp_13_0_14|sdma_4_4_2|vcn_4_0_3|cyan_skillfish)' \
+   | grep -vE '^amdgpu/(aldebaran|arcturus|gc_9_4_3|psp_13_0_6|psp_13_0_14|sdma_4_4_2|vcn_4_0_3|cyan_skillfish|gc_12|psp_14|smu_14|sdma_7|vcn_5|dcn_4_0|vega20|navi12|tahiti|pitcairn|verde|oland|hainan|bonaire|hawaii|kaveri|kabini|mullins)' \
    | grep -vE '^mrvl/(cpt|prestera)') | while read -r f; do add_fw "$f"; done
 
 echo "== boot-critical disk drivers in the initramfs"
