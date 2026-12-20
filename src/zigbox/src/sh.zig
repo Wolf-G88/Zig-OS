@@ -311,6 +311,8 @@ fn shellBuiltin(args: []const [*:0]const u8) ?u8 {
         const code: u8 = if (args.len > 1) std.fmt.parseInt(u8, std.mem.span(args[1]), 10) catch 1 else last_status;
         linux.exit(code);
     }
+    // NAME=value COMMAND runs COMMAND with that variable set
+    if (args.len > 1 and isAssign(name)) return envRun(args);
     // NAME=value on its own sets a variable.
     if (args.len == 1) if (std.mem.indexOfScalar(u8, name, '=')) |eq| if (eq > 0) {
         setenv(name[0..eq], name[eq + 1 ..]);
@@ -424,8 +426,16 @@ fn runPipeline(p: *Pipeline) u8 {
             if (pfd[1] != -1) _ = linux.dup2(pfd[1], 1);
             if (!redirect(cmd)) linux.exit(1);
             if (cmd.argc == 0) linux.exit(0);
-            if (runApplet(cmd.argv())) |code| linux.exit(code);
-            execExternal(cmd.argv());
+            // NAME=value COMMAND: set it in this child only
+            var av = cmd.argv();
+            while (av.len > 0 and isAssign(std.mem.span(av[0]))) : (av = av[1..]) {
+                const s = std.mem.span(av[0]);
+                const eq = std.mem.indexOfScalar(u8, s, '=').?;
+                setenv(s[0..eq], s[eq + 1 ..]);
+            }
+            if (av.len == 0) linux.exit(0);
+            if (runApplet(av)) |code| linux.exit(code);
+            execExternal(av);
         }
         pids[k] = @intCast(rc);
         if (prev_read != -1) _ = linux.close(prev_read);
@@ -570,7 +580,24 @@ const net = @import("net.zig");
 const media = @import("media.zig");
 const mod = @import("mod.zig");
 const lineedit = @import("lineedit.zig");
+const text = @import("text.zig");
 const applets = [_]Applet{
+    .{ .name = "basename", .f = text.basename, .help = "file name part of a path" },
+    .{ .name = "chmod", .f = text.chmod, .help = "change permissions: chmod [-R] 755|+x FILE" },
+    .{ .name = "cut", .f = text.cut, .help = "pick columns: cut -d: -f1,3 | -c1-5" },
+    .{ .name = "dirname", .f = text.dirname, .help = "folder part of a path" },
+    .{ .name = "grep", .f = text.grep, .help = "find lines: grep [-ivcqnlEFxwo] PATTERN [FILE]" },
+    .{ .name = "head", .f = text.head, .help = "first lines: head [-n N] [FILE]" },
+    .{ .name = "ln", .f = text.ln, .help = "make a link: ln [-sf] TARGET LINK" },
+    .{ .name = "printf", .f = text.printf, .help = "formatted print: printf FORMAT ARGS" },
+    .{ .name = "sort", .f = text.sort, .help = "sort lines (-r -n -u -f -k N -t C)" },
+    .{ .name = "tail", .f = text.tail, .help = "last lines: tail [-n N|+N] [FILE]" },
+    .{ .name = "tee", .f = text.tee, .help = "copy input to files and the screen (-a)" },
+    .{ .name = "test", .f = text.testTool, .help = "check files/strings: test -f FILE, [ A = B ]" },
+    .{ .name = "[", .f = text.testTool, .help = "same as test, ends with ]" },
+    .{ .name = "tr", .f = text.tr, .help = "translate/delete chars: tr a-z A-Z, tr -d SET" },
+    .{ .name = "uniq", .f = text.uniq, .help = "drop repeated lines (-c -d -u)" },
+    .{ .name = "wc", .f = text.wc, .help = "count lines/words/bytes (-l -w -c)" },
     .{ .name = "cat", .f = tools.cat, .help = "print files" },
     .{ .name = "clear", .f = tools.clear, .help = "clear the screen" },
     .{ .name = "cp", .f = tools.cp, .help = "copy a file: cp SRC DST" },
@@ -632,7 +659,49 @@ fn help(_: []const [*:0]const u8) u8 {
     return 0;
 }
 
-fn envTool(_: []const [*:0]const u8) u8 {
-    for (env[0..env_len]) |e| sys.print("{s}\n", .{std.mem.span(e.?)});
-    return 0;
+fn envTool(args: []const [*:0]const u8) u8 {
+    if (args.len <= 1) {
+        for (env[0..env_len]) |e| sys.print("{s}\n", .{std.mem.span(e.?)});
+        return 0;
+    }
+    return envRun(args[1..]);
 }
+
+fn isAssign(s: []const u8) bool {
+    const eq = std.mem.indexOfScalar(u8, s, '=') orelse return false;
+    if (eq == 0) return false;
+    for (s[0..eq], 0..) |ch, k| {
+        if (!(std.ascii.isAlphabetic(ch) or ch == '_' or (k > 0 and std.ascii.isDigit(ch)))) return false;
+    }
+    return true;
+}
+
+/// `env [-i] [-u NAME] [NAME=value]... [COMMAND ARGS...]` and `NAME=value COMMAND ARGS...`:
+/// runs COMMAND in a child with the changed environment (the shell's own stays as it was).
+fn envRun(args: []const [*:0]const u8) u8 {
+    const pid = linux.fork();
+    if (pid == 0) {
+        var k: usize = 0;
+        while (k < args.len) : (k += 1) {
+            const s = std.mem.span(args[k]);
+            if (std.mem.eql(u8, s, "-i") or std.mem.eql(u8, s, "-")) {
+                env_len = 0;
+                env[0] = null;
+            } else if (std.mem.eql(u8, s, "-u") and k + 1 < args.len) {
+                k += 1;
+                unsetenv(std.mem.span(args[k]));
+            } else if (isAssign(s)) {
+                const eq = std.mem.indexOfScalar(u8, s, '=').?;
+                setenv(s[0..eq], s[eq + 1 ..]);
+            } else break;
+        }
+        if (k >= args.len) {
+            for (env[0..env_len]) |e| sys.print("{s}\n", .{std.mem.span(e.?)});
+            linux.exit(0);
+        }
+        execExternal(args[k..]);
+    }
+    if (!sys.ok(pid)) return 1;
+    return waitPid(@intCast(pid));
+}
+

@@ -61,7 +61,7 @@ fn getText(client: *std.http.Client, url: []const u8, arena: std.mem.Allocator) 
     return aw.toOwnedSlice();
 }
 
-const Release = struct { tag: []const u8, iso: []const u8, sha: []const u8, size: u64 };
+const Release = struct { tag: []const u8, iso: []const u8, sha: []const u8, size: u64, published: []const u8 = "" };
 
 fn latest(arena: std.mem.Allocator) !Release {
     var ub: [512]u8 = undefined;
@@ -72,27 +72,69 @@ fn latest(arena: std.mem.Allocator) !Release {
     const body = try getText(&client, url, arena);
     const J = struct {
         tag_name: []const u8,
-        assets: []const struct { name: []const u8, browser_download_url: []const u8, size: u64 = 0 },
+        published_at: ?[]const u8 = null,
+        assets: []const struct { name: []const u8, browser_download_url: []const u8, size: u64 = 0, digest: ?[]const u8 = null },
     };
     const parsed = try std.json.parseFromSliceLeaky(J, arena, body, .{ .ignore_unknown_fields = true });
-    var rel: Release = .{ .tag = parsed.tag_name, .iso = "", .sha = "", .size = 0 };
+    var rel: Release = .{ .tag = parsed.tag_name, .iso = "", .sha = "", .size = 0, .published = parsed.published_at orelse "" };
     // which edition's ISO to take from the release (/etc/zigos/update-asset, default zigos-universal)
     var ab: [64]u8 = undefined;
     const asset_v = readSmall("/etc/zigos/update-asset", &ab);
     const prefix = if (asset_v.len > 0) asset_v else "zigos-universal";
-    for (parsed.assets) |a| {
-        if (!std.mem.startsWith(u8, a.name, prefix)) continue;
-        if (std.mem.endsWith(u8, a.name, ".iso")) {
+    // Take the edition's ISO (name starts with the prefix) if the release has one, otherwise
+    // any .iso: Wolf names release files by hand, so the name is not fixed.
+    var iso_name: []const u8 = "";
+    var digest: []const u8 = "";
+    for (0..2) |pass| {
+        for (parsed.assets) |a| {
+            if (pass == 0 and !std.mem.startsWith(u8, a.name, prefix)) continue;
+            if (!std.ascii.endsWithIgnoreCase(a.name, ".iso")) continue;
             rel.iso = a.browser_download_url;
             rel.size = a.size;
+            iso_name = a.name;
+            digest = a.digest orelse "";
+            break;
         }
-        if (std.mem.endsWith(u8, a.name, ".iso.sha256")) rel.sha = a.browser_download_url;
+        if (rel.iso.len > 0) break;
     }
-    if (rel.iso.len == 0 or rel.sha.len == 0) return error.NoIsoInRelease;
+    if (rel.iso.len == 0) return error.NoIsoInRelease;
+    // checksum: NAME.sha256 (or NAME.iso.sha256 / any .sha256 if only one), else GitHub's own digest
+    var any_sha: []const u8 = "";
+    var n_sha: usize = 0;
+    for (parsed.assets) |a| {
+        if (!std.ascii.endsWithIgnoreCase(a.name, ".sha256")) continue;
+        n_sha += 1;
+        any_sha = a.browser_download_url;
+        const base = a.name[0 .. a.name.len - 7];
+        if (std.ascii.eqlIgnoreCase(base, iso_name)) rel.sha = a.browser_download_url;
+    }
+    if (rel.sha.len == 0 and n_sha == 1) rel.sha = any_sha;
+    if (rel.sha.len == 0 and std.mem.startsWith(u8, digest, "sha256:") and digest.len == 71) rel.sha = digest;
+    if (rel.sha.len == 0) return error.NoChecksumInRelease;
+
     return rel;
 }
 
-/// Release tags are vYYYY.MM.DD or vYYYY.MM.DD-N: compare them as numbers.
+/// Any release tag other than the one installed is the update (names like V1.1 or
+/// v2026.12.06 are chosen by hand, so they are not compared by size).
+fn differs(a: []const u8, b: []const u8) bool {
+    return !std.ascii.eqlIgnoreCase(std.mem.trim(u8, a, " \n"), std.mem.trim(u8, b, " \n"));
+}
+
+/// True when the release is an update for this computer: its tag differs from ours and it was
+/// published on or after the day this system was built (/etc/zigos/build-date, YYYY-MM-DD), so an
+/// older release that is still marked "latest" is never offered as an update.
+fn isUpdate(rel: Release, mine: []const u8) bool {
+    if (mine.len == 0) return true;
+    if (!differs(rel.tag, mine)) return false;
+    var db: [32]u8 = undefined;
+    const built = readSmall("/etc/zigos/build-date", &db);
+    if (built.len >= 10 and rel.published.len >= 10)
+        return std.mem.order(u8, rel.published[0..10], built[0..10]) != .lt;
+    return true;
+}
+
+/// Old numeric comparison, kept for the `newer` test command.
 fn newer(a: []const u8, b: []const u8) bool {
     var ia = std.mem.tokenizeAny(u8, a, "v.-");
     var ib = std.mem.tokenizeAny(u8, b, "v.-");
@@ -114,7 +156,7 @@ fn check(arena: std.mem.Allocator) u8 {
     };
     var tb: [64]u8 = undefined;
     const mine = readSmall("/etc/zigos/release-tag", &tb);
-    if (mine.len > 0 and !newer(rel.tag, mine)) {
+    if (!isUpdate(rel, mine)) {
         std.fs.deleteFileAbsolute(avail_path) catch {};
         out("Zig OS is up to date ({s}).\n", .{mine});
         return 1;
@@ -317,7 +359,7 @@ fn freeBytes(path: [:0]const u8) u64 {
     return st[4] * st[1];
 }
 
-fn install(arena: std.mem.Allocator) u8 {
+fn install(arena: std.mem.Allocator, repair: bool) u8 {
     if (linux.getuid() != 0) {
         errOut("zigos-update: run it as admin: zoo zigos-update install\n", .{});
         return 1;
@@ -331,12 +373,12 @@ fn install(arena: std.mem.Allocator) u8 {
     };
     var tb: [64]u8 = undefined;
     const mine = readSmall("/etc/zigos/release-tag", &tb);
-    if (mine.len > 0 and !newer(rel.tag, mine)) {
+    if (!repair and !isUpdate(rel, mine)) {
         out("Zig OS is already up to date ({s}).\n", .{mine});
         std.fs.deleteFileAbsolute(avail_path) catch {};
         return 0;
     }
-    out("  New version: {s}\n", .{rel.tag});
+    if (repair) out("  Repairing with version {s}\n", .{rel.tag}) else out("  New version: {s}\n", .{rel.tag});
 
     std.fs.cwd().makePath(work) catch {};
     const need = rel.size + (1536 << 20);
@@ -351,11 +393,17 @@ fn install(arena: std.mem.Allocator) u8 {
         return 2;
     };
     defer client.deinit();
-    const sums = getText(&client, rel.sha, arena) catch |e| {
-        out("\x1b[1;31mCould not download the checksum ({s}).\x1b[0m\n", .{@errorName(e)});
-        return 2;
+    const want = if (std.mem.startsWith(u8, rel.sha, "sha256:")) rel.sha[7..] else blk: {
+        const sums = getText(&client, rel.sha, arena) catch |e| {
+            out("\x1b[1;31mCould not download the checksum ({s}).\x1b[0m\n", .{@errorName(e)});
+            return 2;
+        };
+        break :blk std.mem.trim(u8, sums[0..@min(sums.len, 64)], " \r\n\t");
     };
-    const want = std.mem.trim(u8, sums[0..@min(sums.len, 64)], " \n");
+    if (want.len != 64) {
+        out("\x1b[1;31mThe checksum file of this release is not valid.\x1b[0m\n", .{});
+        return 2;
+    }
     const iso = std.fmt.allocPrint(arena, work ++ "/zigos-{s}.iso", .{rel.tag}) catch return 2;
     var have_hex: [64]u8 = undefined;
     const cached = blk: {
@@ -471,7 +519,10 @@ pub fn main() u8 {
     const cmd = args.next() orelse "check";
     if (std.mem.eql(u8, cmd, "check")) return check(arena.allocator());
     if (std.mem.eql(u8, cmd, "watch")) return watch();
-    if (std.mem.eql(u8, cmd, "install")) return install(arena.allocator());
+    if (std.mem.eql(u8, cmd, "install")) {
+        const r = args.next() orelse "";
+        return install(arena.allocator(), std.mem.eql(u8, r, "--repair"));
+    }
     if (std.mem.eql(u8, cmd, "unpack")) { // testing: unpack INITRD.zst DIR
         extractInitrd(args.next() orelse return 2, args.next() orelse return 2) catch |e| {
             errOut("{s}\n", .{@errorName(e)});
@@ -484,6 +535,6 @@ pub fn main() u8 {
         const b = args.next() orelse return 2;
         return if (newer(a, b)) 0 else 1;
     }
-    errOut("usage: zigos-update check | watch | install\n", .{});
+    errOut("usage: zigos-update check | watch | install [--repair]\n", .{});
     return 2;
 }

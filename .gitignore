@@ -13,3 +13,4 @@ zig-cache/
 *.o
 # generated raw art (made from art/*.png by the build)
 *.bgra
+/src/out/

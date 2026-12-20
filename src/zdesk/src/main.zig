@@ -5,6 +5,7 @@
 const std = @import("std");
 const xwl = @import("xwl.zig");
 const apps = @import("apps.zig");
+const addons = @import("addons.zig");
 pub const c = @import("c.zig").c;
 const wifi = @import("wifi.zig");
 const hw = @import("hwctl.zig");
@@ -14,6 +15,7 @@ const desktop = @import("desktop.zig");
 const osk = @import("osk.zig");
 const power = @import("power.zig");
 const shot = @import("shot.zig");
+pub const icons = @import("icons.zig");
 pub const gfx = @import("gfx.zig");
 
 const alloc = std.heap.c_allocator;
@@ -147,8 +149,8 @@ const Keyboard = struct {
 
 const Grab = enum { none, move, resize };
 
-const MenuItem = struct { label: []const u8, action: Action };
-pub const Action = enum { computer, trash, report, terminal, firefox, zweb, disks, install, update, files, settings, wifi, vol_up, vol_down, mute, vol_slider, bright_slider, airplane, shortcuts, bluetooth, restart, poweroff, store, drivers, osk, screenshot, camera, none };
+const MenuItem = struct { label: []const u8, action: Action, arg: usize = 0 };
+pub const Action = enum { computer, trash, report, terminal, firefox, zweb, disks, install, update, files, editor, settings, wifi, vol_up, vol_down, mute, vol_slider, bright_slider, airplane, shortcuts, bluetooth, restart, poweroff, store, drivers, osk, screenshot, camera, addon, none };
 
 pub const S = struct {
     pub var display: *c.struct_wl_display = undefined;
@@ -277,6 +279,7 @@ fn viewTitle(v: *View) []const u8 {
     return "Window";
 }
 fn drawWindowIcon(cv: *gfx.Canvas, v: *View, x: i32, y: i32, sz: i32) void {
+    if (v.toplevel.app_id) |aid| if (icons.draw(cv, std.mem.span(aid), x + 2, y + 2, sz - 4)) return;
     cv.roundRect(x + 2, y + 2, sz - 4, sz - 4, 10, gfx.rgba(70, 110, 200, 255));
     const t = viewTitle(v);
     if (t.len > 0) {
@@ -614,6 +617,7 @@ const app_menu = [_]MenuItem{
     .{ .label = "Firefox", .action = .firefox },
     .{ .label = "ZWeb browser", .action = .zweb },
     .{ .label = "Files", .action = .files },
+    .{ .label = "Text Editor", .action = .editor },
     .{ .label = "Disks (GParted)", .action = .disks },
     .{ .label = "App Store", .action = .store },
     .{ .label = "Camera", .action = .camera },
@@ -661,7 +665,7 @@ fn openDropdown() void {
     drawStatus();
 }
 
-var app_menu_buf: [app_menu.len]MenuItem = undefined;
+var app_menu_buf: [app_menu.len + addons.max]MenuItem = undefined;
 var app_menu_len: usize = 0;
 
 /// Running from the boot stick (live) rather than from an installed disk?
@@ -696,7 +700,17 @@ fn currentAppMenu() []const MenuItem {
         if (it.action == .update and !update) continue;
         if (it.action == .drivers and !haveFile("/usr/bin/zigos-drivers")) continue;
         app_menu_buf[app_menu_len] = it;
+        // from the stick, the same step also repairs a broken install (files are kept)
+        if (it.action == .update and live) app_menu_buf[app_menu_len].label = "Repair or update Zig OS";
         app_menu_len += 1;
+        // add-ons (Game Store, ...) sit right under the App Store
+        if (it.action == .store) {
+            addons.scan();
+            for (addons.list[0..addons.count], 0..) |*ad, k| if (ad.name.n > 0 and ad.exec.n > 0) {
+                app_menu_buf[app_menu_len] = .{ .label = ad.name.get(), .action = .addon, .arg = k };
+                app_menu_len += 1;
+            };
+        }
     }
     return app_menu_buf[0..app_menu_len];
 }
@@ -963,7 +977,8 @@ fn appMatches(a: Action, app_id: []const u8) bool {
     return switch (a) {
         .firefox => std.ascii.indexOfIgnoreCase(app_id, "firefox") != null,
         .files => std.ascii.indexOfIgnoreCase(app_id, "zfiles") != null or std.ascii.indexOfIgnoreCase(app_id, "files") != null,
-        .terminal => std.ascii.indexOfIgnoreCase(app_id, "foot") != null,
+        .terminal => std.ascii.indexOfIgnoreCase(app_id, "zterm") != null or std.ascii.indexOfIgnoreCase(app_id, "foot") != null,
+        .editor => std.ascii.indexOfIgnoreCase(app_id, "zedit") != null,
         .zweb => std.ascii.indexOfIgnoreCase(app_id, "zweb") != null,
         .disks => std.ascii.indexOfIgnoreCase(app_id, "gparted") != null,
         .store => std.ascii.indexOfIgnoreCase(app_id, "zstore") != null,
@@ -1023,25 +1038,31 @@ fn launchOnce(a: Action, cmd: [:0]const u8) void {
     spawn(cmd);
 }
 
+fn runAddon(k: usize) void {
+    closePopups();
+    if (k >= addons.count) return;
+    var cb: [200:0]u8 = undefined;
+    const cmd = std.fmt.bufPrintZ(&cb, "{s}", .{addons.list[k].exec.get()}) catch return;
+    spawn(cmd);
+}
+
 fn run(a: Action) void {
     closePopups();
     switch (a) {
-        .terminal => if (!isLaunching(.terminal)) {
-            markLaunching(.terminal);
-            spawn("foot");
-        },
+        .terminal => launchOnce(.terminal, "/usr/bin/zterm"),
         .firefox => if (haveFile("/opt/firefox/firefox"))
             launchOnce(.firefox, "/usr/bin/firefox")
         else
-            spawn("foot -e sh -c 'echo Firefox is not on this build.; echo; sh'"),
+            spawn("zterm -e sh -c 'echo Firefox is not on this build.; echo; sh'"),
         .zweb => launchOnce(.zweb, "/usr/bin/zweb"),
         .store => launchOnce(.store, "/usr/bin/zstore"),
         .disks => launchOnce(.disks, "zoo /usr/bin/zmount gparted"),
-        .install => spawn("foot -e sh -c 'zoo /usr/sbin/zigos-install; echo; echo Done. Close this window.; sh'"),
+        .install => spawn("zterm --title 'Install Zig OS' -e sh -c 'zoo /usr/sbin/zigos-install; echo; echo Done. Close this window.; sh'"),
         .update => if (isLive())
-            spawn("foot -T 'Update Zig OS' -e sh -c 'zoo /usr/sbin/zigos-install --update; echo; echo Done. Close this window.; sh'")
+            spawn("/usr/bin/zupdater --stick")
         else
-            spawn("foot -T 'Update Zig OS' -e sh -c 'zoo zigos-update install; echo; echo You can close this window.; sh'"),
+            spawn("/usr/bin/zupdater --online"),
+        .editor => spawn("/usr/bin/zedit"),
         .vol_up, .vol_down => {
             hw.stepVolume(a == .vol_up);
             volumeOsd();
@@ -1058,7 +1079,8 @@ fn run(a: Action) void {
         .osk => osk.toggle(),
         .screenshot => shot.open(),
         .camera => launchOnce(.camera, "/usr/bin/zcamera"),
-        .files => if (haveFile("/usr/bin/zfiles")) launchOnce(.files, "/usr/bin/zfiles") else spawn("foot -e sh -c 'echo The file manager comes in the next build. Shell for now:; ls -l ~; sh'"),
+        .addon => {},
+        .files => if (haveFile("/usr/bin/zfiles")) launchOnce(.files, "/usr/bin/zfiles") else spawn("zterm -e sh -c 'echo The file manager comes in the next build. Shell for now:; ls -l ~; sh'"),
         .settings => launchOnce(.settings, "/usr/bin/zsettings"),
         .wifi => wifi.open(),
         .report => wifi.saveReport(),
@@ -1108,7 +1130,9 @@ fn uiClick(x: f64, y: f64, button: u32) bool {
     }
     if (S.menu.hit(x, y)) {
         const i: usize = @intFromFloat((y - @as(f64, @floatFromInt(S.menu.y)) - 8) / row_h);
-        if (i < S.menu_items.len) run(S.menu_items[i].action);
+        if (i < S.menu_items.len) {
+            if (S.menu_items[i].action == .addon) runAddon(S.menu_items[i].arg) else run(S.menu_items[i].action);
+        }
         return true;
     }
     if (S.dropdown.hit(x, y)) {
@@ -1487,7 +1511,18 @@ fn newOutput(_: [*c]c.struct_wl_listener, data: ?*anyopaque) callconv(.c) void {
 
 // ------------------------------------------------------------------ resolution (Settings > Display)
 
+/// Safe mode (boot menu "Zig OS - safe mode"): kernel command line has ZIGOS_SAFE=1.
+pub fn safeMode() bool {
+    var b: [2048]u8 = undefined;
+    const f = std.fs.openFileAbsolute("/proc/cmdline", .{}) catch return false;
+    defer f.close();
+    const n = f.read(&b) catch return false;
+    return std.mem.indexOf(u8, b[0..n], "ZIGOS_SAFE=1") != null;
+}
+
 fn savedResolution(buf: []u8) []const u8 {
+    // safe mode ignores a saved resolution the screen may not show
+    if (safeMode()) return "";
     var pb: [256]u8 = undefined;
     const home = std.posix.getenv("HOME") orelse "/root";
     const path = std.fmt.bufPrint(&pb, "{s}/.config/zigos/desktop.conf", .{home}) catch return "";
@@ -1581,7 +1616,11 @@ fn kbModifiers(l: [*c]c.struct_wl_listener, _: ?*anyopaque) callconv(.c) void {
 fn compositorKey(sym: c.xkb_keysym_t, mods: u32) bool {
     const ctrl_alt = c.WLR_MODIFIER_CTRL | c.WLR_MODIFIER_ALT;
     if (mods & ctrl_alt == ctrl_alt and sym == c.XKB_KEY_t) {
-        run(.terminal);
+        closePopups();
+        if (!isLaunching(.terminal)) {
+            markLaunching(.terminal);
+            spawn("/usr/bin/zterm"); // shortcut: always a new terminal window
+        }
         return true;
     }
     if (mods & ctrl_alt == ctrl_alt and sym == c.XKB_KEY_BackSpace) {
@@ -2162,7 +2201,11 @@ fn launchStoreApp(row: usize) void {
     var pbuf: [256]u8 = undefined;
     const fid = apps.flatpakId(&apps.list[row], &pbuf);
     var cb: [300:0]u8 = undefined;
-    const cmd = std.fmt.bufPrintZ(&cb, "/usr/bin/zstore --run '{s}'", .{fid}) catch return;
+    var rb: [300]u8 = undefined;
+    const cmd = if (addons.runnerFor(fid, &rb)) |r|
+        std.fmt.bufPrintZ(&cb, "{s}", .{r}) catch return
+    else
+        std.fmt.bufPrintZ(&cb, "/usr/bin/zstore --run '{s}'", .{fid}) catch return;
     closePopups();
     spawn(cmd);
 }
@@ -2189,6 +2232,13 @@ pub fn deactivateSurface(p: ?*c.struct_wlr_surface) void {
 // ------------------------------------------------------------------ main
 
 pub fn main() !void {
+    // session.sh: run the add-ons' start-up steps, then exit
+    var args = std.process.args();
+    _ = args.next();
+    if (args.next()) |a1| if (std.mem.eql(u8, a1, "--addons-boot")) {
+        addons.bootAll();
+        return;
+    };
     c.wlr_log_init(c.WLR_ERROR, null);
     font.small = gfx.Font.load(@embedFile("font20.psf"));
     font.big = gfx.Font.load(@embedFile("font28.psf"));

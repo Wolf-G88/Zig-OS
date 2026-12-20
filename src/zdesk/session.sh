@@ -1,5 +1,7 @@
 # Zig OS desktop session (zigbox shell script, started by /etc/rc.d/50-desktop.sh)
 mkdir -p /run/user/0 /run/udev /run/dbus /run/systemd/seats /run/systemd/sessions /run/systemd/users /run/systemd/machines
+# optional add-ons (/opt/*/zigos-addon.conf boot=), e.g. the Game Store keeps its graphics driver
+/usr/bin/zdesk --addons-boot
 /usr/lib/systemd/systemd-udevd --daemon
 udevadm trigger --action=add --type=subsystems
 udevadm trigger --action=add --type=devices

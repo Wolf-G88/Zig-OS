@@ -11,6 +11,14 @@ Clean, simple, and built to run well on older and low-end laptops.
 ## Download
 See the [Releases page](https://github.com/Wolf-G88/Zig-OS/releases). Each ISO has a `.sha256` file to check the download.
 
+## Installing
+Read [docs/INSTALLING.md](docs/INSTALLING.md) first. In short:
+
+- Installing **erases the whole drive** you pick.
+- **Dual boot is not available at this time.**
+- If the computer will not start Zig OS, **Secure Boot may need to be turned off** in the firmware setup.
+- Safe mode and repair (keeps your files) are described there too.
+
 ## Building from source
 See [docs/BUILDING.md](docs/BUILDING.md). Release steps: [docs/RELEASING.md](docs/RELEASING.md).
 

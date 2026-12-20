@@ -61,6 +61,8 @@ pub const Part = struct {
 };
 
 /// Boot code for sector 0 (legacy BIOS), set by the installer on the universal edition.
+/// Mark the protective MBR entry active (old BIOS-only PCs need it).
+pub var mark_active: bool = false;
 pub var boot_code: ?[]const u8 = null;
 
 pub const Disk = struct {
@@ -223,6 +225,7 @@ pub fn write(d: *Disk, parts: []const Part) bool {
     @memset(blk, 0);
     if (boot_code) |bc| @memcpy(blk[0..@min(bc.len, 440)], bc[0..@min(bc.len, 440)]);
     const pe = blk[446..462];
+    if (mark_active) pe[0] = 0x80;
     pe[1] = 0x00;
     pe[2] = 0x02;
     pe[4] = 0xEE;

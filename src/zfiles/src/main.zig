@@ -151,6 +151,10 @@ var show_hidden = false;
 var sort_mode: SortMode = .name;
 var clipboard: std.ArrayList([:0]u8) = .empty;
 var clip_cut = false;
+/// zfiles --paste-into DIR (desktop Paste): the window closes itself when the copy is done
+var paste_only = false;
+/// zfiles --open FILE (desktop double-click): no Files window, just the file's app
+var open_only = false;
 var monitor: ?*c.GFileMonitor = null;
 var refresh_pending: c.guint = 0;
 var search_text: [:0]u8 = undefined;
@@ -783,7 +787,7 @@ fn freePaths(p: [][:0]u8) void {
 
 fn selectPath(path: []const u8) void {
     var iter: c.GtkTreeIter = undefined;
-    var ok = c.gtk_tree_model_get_iter_first(filter_model, &iter);
+    var ok: c.gboolean = if (open_only) 0 else c.gtk_tree_model_get_iter_first(filter_model, &iter);
     while (ok != 0) : (ok = c.gtk_tree_model_iter_next(filter_model, &iter)) {
         var p: [*c]u8 = null;
         c.gtk_tree_model_get(filter_model, &iter, @as(c_int, COL_PATH), &p, @as(c_int, -1));
@@ -909,6 +913,22 @@ fn firefoxCanShow(path: []const u8, ctype: []const u8) bool {
     return std.mem.startsWith(u8, ctype, "text/") or std.mem.eql(u8, ctype, "application/pdf");
 }
 
+fn haveProgram(p: []const u8) bool {
+    std.fs.accessAbsolute(p, .{}) catch return false;
+    return true;
+}
+
+fn isTextFile(path: []const u8, ctype: []const u8) bool {
+    var eb: [16]u8 = undefined;
+    const e = extLower(baseName(path), &eb);
+    const exts = "txt text log md markdown csv tsv ini conf cfg sh json xml yaml yml nfo readme diz srt";
+    var it = std.mem.tokenizeScalar(u8, exts, ' ');
+    while (it.next()) |x| if (std.mem.eql(u8, x, e)) return true;
+    if (std.mem.eql(u8, ctype, "text/html") or std.mem.eql(u8, ctype, "text/xml+svg") or std.mem.eql(u8, ctype, "image/svg+xml")) return false;
+    return std.mem.startsWith(u8, ctype, "text/") or std.mem.eql(u8, ctype, "application/x-shellscript") or
+        std.mem.eql(u8, ctype, "application/json") or std.mem.eql(u8, ctype, "application/x-desktop");
+}
+
 fn spawnArgs(argv: []const [:0]const u8) bool {
     var ptrs: [8:null]?[*:0]const u8 = .{null} ** 8;
     for (argv, 0..) |a, i| ptrs[i] = a.ptr;
@@ -938,6 +958,14 @@ fn openExternal(path: []const u8) void {
     const ct = c.g_content_type_guess(pz.ptr, null, 0, &uncertain);
     defer c.g_free(ct);
     const ctype = span(ct);
+    // Plain text, notes, logs, install instructions: the Text Editor (not Firefox)
+    if (isTextFile(path, ctype) and haveProgram("/usr/bin/zedit")) {
+        if (spawnArgs(&.{ "/usr/bin/zedit", pz })) return;
+    }
+    // Zig OS updates: the updater window
+    if (std.mem.endsWith(u8, path, ".zpatch") and haveProgram("/usr/bin/zupdater")) {
+        if (spawnArgs(&.{ "/usr/bin/zupdater", pz })) return;
+    }
     // Ask GIO for an app registered for this type (/usr/share/applications MimeType=),
     // but don't let it pick us (folders) or nothing.
     if (c.g_app_info_get_default_for_type(ct, 0)) |app| {
@@ -976,7 +1004,7 @@ fn message(title: [:0]const u8, detail: [:0]const u8) void {
         std.debug.print("TEST message: {s} / {s}\n", .{ title, detail });
         return;
     }
-    const d = c.gtk_message_dialog_new(@ptrCast(window), c.GTK_DIALOG_MODAL | c.GTK_DIALOG_DESTROY_WITH_PARENT, c.GTK_MESSAGE_INFO, c.GTK_BUTTONS_OK, "%s", title.ptr);
+    const d = c.gtk_message_dialog_new(if (open_only) null else @ptrCast(window), c.GTK_DIALOG_MODAL | c.GTK_DIALOG_DESTROY_WITH_PARENT, c.GTK_MESSAGE_INFO, c.GTK_BUTTONS_OK, "%s", title.ptr);
     c.gtk_message_dialog_format_secondary_text(@ptrCast(d), "%s", detail.ptr);
     _ = c.gtk_dialog_run(@ptrCast(d));
     c.gtk_widget_destroy(d);
@@ -987,7 +1015,7 @@ fn confirm(title: [:0]const u8, detail: [:0]const u8, yes: [:0]const u8) bool {
         std.debug.print("TEST confirm: {s} -> yes\n", .{title});
         return true;
     }
-    const d = c.gtk_message_dialog_new(@ptrCast(window), c.GTK_DIALOG_MODAL | c.GTK_DIALOG_DESTROY_WITH_PARENT, c.GTK_MESSAGE_QUESTION, c.GTK_BUTTONS_NONE, "%s", title.ptr);
+    const d = c.gtk_message_dialog_new(if (open_only) null else @ptrCast(window), c.GTK_DIALOG_MODAL | c.GTK_DIALOG_DESTROY_WITH_PARENT, c.GTK_MESSAGE_QUESTION, c.GTK_BUTTONS_NONE, "%s", title.ptr);
     c.gtk_message_dialog_format_secondary_text(@ptrCast(d), "%s", detail.ptr);
     _ = c.gtk_dialog_add_button(@ptrCast(d), "Cancel", c.GTK_RESPONSE_CANCEL);
     const b = c.gtk_dialog_add_button(@ptrCast(d), yes.ptr, c.GTK_RESPONSE_ACCEPT);
@@ -1064,7 +1092,7 @@ fn openViewer(path: []const u8) void {
 
     v.win = c.gtk_window_new(c.GTK_WINDOW_TOPLEVEL).?;
     c.gtk_window_set_default_size(@ptrCast(v.win), 1000, 680);
-    c.gtk_window_set_transient_for(@ptrCast(v.win), @ptrCast(window));
+    if (!open_only) c.gtk_window_set_transient_for(@ptrCast(v.win), @ptrCast(window));
     v.hb = c.gtk_header_bar_new().?;
     c.gtk_header_bar_set_show_close_button(@ptrCast(v.hb), 1);
     const prev = c.gtk_button_new_from_icon_name("go-previous", c.GTK_ICON_SIZE_BUTTON).?;
@@ -1179,6 +1207,7 @@ fn toggleFullscreen(w: *c.GtkWindow) void {
 }
 fn viewerDestroy(_: ?*c.GtkWidget, d: ?*anyopaque) callconv(.c) void {
     const v: *Viewer = @ptrCast(@alignCast(d.?));
+    if (open_only) c.gtk_main_quit();
     if (v.pixbuf) |p| c.g_object_unref(p);
     for (v.images.items) |s| alloc.free(s);
     v.images.deinit(alloc);
@@ -1433,7 +1462,11 @@ fn opFinished(data: ?*anyopaque) callconv(.c) c.gboolean {
     c.gtk_widget_hide(progress_box);
     op_running = false;
     current_op = null;
-    if (op.kind == .move and clip_cut) clearClipboard();
+    if (op.kind == .move and clip_cut) {
+        clearClipboard();
+        clearSharedClipboard();
+    }
+    const quit_after = paste_only and op.errors.items.len == 0;
     refresh();
     if (op.first_new) |p| {
         if (std.mem.eql(u8, dirName(p), cwd)) {
@@ -1466,6 +1499,7 @@ fn opFinished(data: ?*anyopaque) callconv(.c) c.gboolean {
         message("Some files couldn't be finished.", t);
     }
     finishOp(op);
+    if (quit_after) c.gtk_main_quit();
     return 0;
 }
 
@@ -1482,6 +1516,52 @@ fn clearClipboard() void {
     clipboard.clearRetainingCapacity();
 }
 
+/// The clipboard is shared by every Files window and the desktop: a small file in the
+/// session's runtime folder (first line copy|cut, then one path per line).
+fn clipFile() [:0]u8 {
+    return fmtZ("{s}/zigos-clipboard", .{std.posix.getenv("XDG_RUNTIME_DIR") orelse "/tmp"});
+}
+
+fn saveSharedClipboard() void {
+    const p = clipFile();
+    defer alloc.free(p);
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(alloc);
+    out.appendSlice(alloc, if (clip_cut) "cut\n" else "copy\n") catch return;
+    for (clipboard.items) |s| {
+        out.appendSlice(alloc, s) catch return;
+        out.append(alloc, '\n') catch return;
+    }
+    const f = std.fs.createFileAbsolute(p, .{ .truncate = true, .mode = 0o600 }) catch return;
+    defer f.close();
+    f.writeAll(out.items) catch {};
+}
+
+/// Pick up what another window or the desktop copied.
+fn loadSharedClipboard() void {
+    const p = clipFile();
+    defer alloc.free(p);
+    const data = std.fs.cwd().readFileAlloc(alloc, p, 1 << 20) catch return;
+    defer alloc.free(data);
+    var lines = std.mem.splitScalar(u8, data, '\n');
+    const head = lines.next() orelse return;
+    if (!std.mem.eql(u8, head, "copy") and !std.mem.eql(u8, head, "cut")) return;
+    for (clipboard.items) |s| alloc.free(s);
+    clipboard.clearRetainingCapacity();
+    clip_cut = std.mem.eql(u8, head, "cut");
+    while (lines.next()) |l| {
+        if (l.len == 0 or l[0] != '/') continue;
+        std.fs.accessAbsolute(l, .{}) catch continue; // moved or deleted since
+        clipboard.append(alloc, dupZ(l)) catch {};
+    }
+}
+
+fn clearSharedClipboard() void {
+    const p = clipFile();
+    defer alloc.free(p);
+    std.fs.deleteFileAbsolute(p) catch {};
+}
+
 fn doCopy(cut: bool) void {
     if (inComputer()) return;
     const sel = selectedPaths();
@@ -1492,12 +1572,14 @@ fn doCopy(cut: bool) void {
     clearClipboard();
     for (sel) |p| clipboard.append(alloc, p) catch {};
     clip_cut = cut;
+    saveSharedClipboard();
     const t = fmtZ("{d} item{s} {s}. Open a folder and choose Paste.", .{ sel.len, if (sel.len == 1) "" else "s", if (cut) "cut" else "copied" });
     defer alloc.free(t);
     c.gtk_label_set_text(@ptrCast(status_label), t.ptr);
 }
 
 fn doPaste(dest: []const u8) void {
+    loadSharedClipboard();
     if (clipboard.items.len == 0 or inTrash() or inComputer()) return;
     var srcs = alloc.alloc([:0]u8, clipboard.items.len) catch return;
     for (clipboard.items, 0..) |s, i| srcs[i] = dupZ(s);
@@ -2640,7 +2722,32 @@ pub fn main() u8 {
     // Start folder (or file) from the command line, e.g. Exec=zfiles %U.
     var start: []const u8 = home;
     var open_file: ?[:0]u8 = null;
-    if (args.len > 1) {
+    var paste_dir: ?[:0]u8 = null;
+    if (args.len > 2 and std.mem.eql(u8, args[1], "--open")) {
+        // open the file with its app, no Files window
+        open_only = true;
+        const abs = std.fs.cwd().realpathAlloc(alloc, args[2]) catch {
+            message("That file is gone.", "It may have been moved or deleted.");
+            return 1;
+        };
+        const kind = kindOf(baseName(abs), false);
+        const st = std.fs.cwd().statFile(abs) catch null;
+        if (st != null and st.?.kind == .directory) {
+            open_only = false;
+            start = abs;
+        } else if (kind == .image) {
+            openViewer(abs);
+            c.gtk_main();
+            return 0;
+        } else {
+            openExternal(abs);
+            return 0;
+        }
+    } else if (args.len > 2 and std.mem.eql(u8, args[1], "--paste-into")) {
+        paste_dir = dupZ(args[2]);
+        start = args[2];
+        paste_only = true;
+    } else if (args.len > 1) {
         var a: []const u8 = args[1];
         if (std.mem.eql(u8, a, COMPUTER) or std.mem.eql(u8, a, "computer:///")) start = COMPUTER;
         if (std.mem.startsWith(u8, a, "file://")) {
@@ -2670,6 +2777,10 @@ pub fn main() u8 {
         openPath(f, kindOf(baseName(f), false));
     }
     snapshotLater();
+    if (paste_dir) |d| {
+        doPaste(d);
+        if (!op_running) return 0; // nothing to paste
+    }
     if (std.posix.getenv("ZFILES_TEST") != null) {
         test_mode = true;
         _ = c.g_timeout_add(400, testTick, null);

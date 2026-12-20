@@ -1,0 +1,153 @@
+#!/bin/bash
+# Zig OS Universal V1.1: rebuild the release ISO from the universal-8 ISO (the older build inputs
+# are gone, so this keeps universal 8's kernel, firmware, Firefox and WebKit images and replaces
+# the Zig programs, adds firmware, icons and boot-critical drivers).
+#
+#   remaster.sh UNIVERSAL8.iso OUT.iso
+#
+# Needs: zig 0.15.2 on PATH, xorriso, squashfs-tools, zstd, cpio, mtools, dosfstools, kmod,
+# isolinux, syslinux-common, libgtk-3-bin (gtk-update-icon-cache), and the -dev packages listed in
+# docs/BUILDING.md for the GTK/wlroots programs. Ubuntu packages are fetched with apt-get download.
+set -euo pipefail
+IN=$(realpath "$1"); OUT=$(realpath -m "$2")
+REPO=$(cd "$(dirname "$0")/../../.." && pwd)
+S=$REPO/src
+V=7.0.0-44-generic
+B=${ZIGOS_BUILD_DIR:-$HOME/zigos-remaster}
+DL=$B/dl
+VERSION=${ZIGOS_VERSION:-Universal V1.1}
+TAG=${ZIGOS_TAG:-v1.1}
+rm -rf "$B/iso" "$B/initrd" "$B/usr" "$B/fw" "$B/pkg"; mkdir -p "$B" "$DL" "$(dirname "$OUT")"
+
+echo "== unpack $IN"
+xorriso -osirrox on -indev "$IN" -extract / "$B/iso" 2>/dev/null
+chmod -R u+w "$B/iso"
+mkdir "$B/initrd"; (cd "$B/initrd" && zstd -dc "$B/iso/boot/initrd.zst" | cpio -idm --quiet)
+unsquashfs -q -d "$B/usr" "$B/iso/zigos/usr.sqfs" >/dev/null
+R=$B/initrd; US=$B/usr
+
+echo "== build the Zig programs"
+(cd "$S/zigbox" && zig build --release=small)
+(cd "$S/zdesk" && sh build.sh)
+(cd "$S/zfiles" && zig build --release=safe)
+(cd "$S/zsettings" && zig build --release=safe)
+(cd "$S/zadmin" && zig build --release=small)
+for p in zterm zedit zupdater; do (cd "$S/$p" && zig build --release=small); done
+(cd "$S/zupdate" && zig build-exe src/main.zig -O ReleaseSmall -target x86_64-linux-musl -femit-bin=../out/zigos-update && rm -f ../out/zigos-update.o)
+
+echo "== install them"
+cp "$S/zigbox/zig-out/bin/zigbox" "$R/bin/zigbox"
+# applets added in V1.1 (text tools for scripts and .zpatch installers)
+for a in grep egrep fgrep head tail cut sort uniq wc tr printf tee ln chmod basename dirname test '['; do
+  ln -sfn zigbox "$R/bin/$a"
+done
+cp "$S/out/zdesk" "$US/bin/zdesk"
+cp "$S/zfiles/zig-out/bin/zfiles" "$US/bin/zfiles"
+cp "$S/zsettings/zig-out/bin/zsettings" "$US/bin/zsettings"
+for p in zterm zedit zupdater; do cp "$S/$p/zig-out/bin/$p" "$US/bin/$p"; done
+cp "$S/out/zigos-update" "$US/bin/zigos-update"
+cp "$S/zadmin/zig-out/bin/zadmin" "$US/sbin/zadmin"
+install -m 4755 "$S/zadmin/zig-out/bin/zoo" "$US/bin/zoo"
+# window icons for the dock (zdesk finds Icon= through the app's .desktop file)
+cat > "$US/share/applications/zsettings.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=Settings
+Exec=/usr/bin/zsettings
+Icon=preferences-system
+NoDisplay=true
+EOF
+cat > "$US/share/applications/zcamera.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=Camera
+Exec=/usr/bin/zcamera
+Icon=accessories-camera
+NoDisplay=true
+EOF
+
+echo "== Ubuntu packages"
+P=$B/pkg; mkdir -p "$P"
+(cd "$DL" && for p in yaru-theme-icon librsvg2-2 librsvg2-common shim-signed linux-firmware-amd-graphics \
+     linux-firmware-qualcomm-wireless linux-firmware-marvell-wireless linux-firmware-misc; do
+   ls ${p}_*.deb >/dev/null 2>&1 || apt-get download -q "$p" 2>&1 | grep -v '^W:' || true
+   dpkg-deb -x ${p}_*.deb "$P"
+ done)
+# icon theme (GTK asks for Yaru) without its cursors, double-size and 256 px copies
+rm -rf "$US/share/icons/Yaru"; cp -a "$P/usr/share/icons/Yaru" "$US/share/icons/Yaru"
+rm -rf "$US/share/icons/Yaru/cursors" "$US/share/icons/Yaru/cursor.theme" "$US/share/icons/Yaru/"*@2x "$US/share/icons/Yaru/256x256"
+gtk-update-icon-cache -q -f -t "$US/share/icons/Yaru"
+[ -d "$US/share/icons/hicolor" ] && gtk-update-icon-cache -q -f -t "$US/share/icons/hicolor" || true
+# SVG support for icons (librsvg + its gdk-pixbuf loader)
+L=usr/lib/x86_64-linux-gnu
+cp -a "$P/$L/librsvg-2.so.2"* "$US/lib/x86_64-linux-gnu/"
+LD=lib/x86_64-linux-gnu/gdk-pixbuf-2.0/2.10.0
+cp "$P/$L/gdk-pixbuf-2.0/2.10.0/loaders/libpixbufloader-svg.so" "$US/$LD/loaders/"
+if ! grep -q pixbufloader-svg "$US/$LD/loaders.cache"; then
+  LD_LIBRARY_PATH="$P/$L" /usr/lib/x86_64-linux-gnu/gdk-pixbuf-2.0/gdk-pixbuf-query-loaders \
+    "$US/$LD/loaders/libpixbufloader-svg.so" | sed -n '/^"/,$p' | sed "s|$US/|/usr/|" >> "$US/$LD/loaders.cache"
+  grep -q '"/usr/lib/x86_64-linux-gnu/gdk-pixbuf-2.0/2.10.0/loaders/libpixbufloader-svg.so"' "$US/$LD/loaders.cache"
+fi
+# shim's fallback loader: re-creates the "Zig OS" boot entry when the disk moves to another PC
+cp "$P/usr/lib/shim/fbx64.efi" "$US/lib/zigos/fbx64.efi"
+cmp "$P/usr/lib/shim/shimx64.efi.dualsigned" "$US/lib/zigos/shimx64.efi"
+
+echo "== firmware"
+F=$P/lib/firmware; FW=$US/lib/firmware
+add_fw() { # copy, store uncompressed (squashfs packs it better)
+  local rel=$1
+  mkdir -p "$FW/$(dirname "$rel")"
+  if [ -L "$F/$rel" ]; then t=$(readlink "$F/$rel"); ln -sfn "${t%.zst}" "$FW/${rel%.zst}"
+  else case $rel in *.zst) zstd -dqf "$F/$rel" -o "$FW/${rel%.zst}";; *) cp "$F/$rel" "$FW/$rel";; esac; fi
+}
+# AMD: laptop/desktop GPUs from 2014 on (older ones use radeon); not server, RDNA4 or Radeon VII cards
+(cd "$F" && find amdgpu mrvl ath9k_htc htc_7010.fw.zst htc_9271.fw.zst carl9170-1.fw.zst \( -type f -o -type l \) \
+   | grep -vE '^amdgpu/(aldebaran|arcturus|gc_9_4_3|psp_13_0_6|psp_13_0_14|sdma_4_4_2|vcn_4_0_3|cyan_skillfish|gc_12|psp_14|smu_14|sdma_7|vcn_5|dcn_4_0|vega20|navi12|tahiti|pitcairn|verde|oland|hainan|bonaire|hawaii|kaveri|kabini|mullins)' \
+   | grep -vE '^mrvl/(cpt|prestera)') | while read -r f; do add_fw "$f"; done
+
+echo "== boot-critical disk drivers in the initramfs"
+MU=$US/lib/modules/$V; MR=$R/usr/lib/modules/$V
+want="vmd ufshcd-core ufshcd-pci megaraid_sas hv_storvsc vmw_pvscsi"
+add_mod() {
+  local m=$1 path
+  path=$(grep -E "(^|/)${m//-/[-_]}\.ko(\.zst)?:" "$MU/modules.dep" | head -1 | cut -d: -f1) || true
+  [ -n "$path" ] || { echo "  no module $m"; return 0; }
+  [ -e "$MR/${path%.zst}" ] || [ -e "$MR/${path%.zst}.zst" ] || [ -e "$MR/$path" ] && return 0
+  mkdir -p "$MR/$(dirname "$path")"; cp "$MU/$path" "$MR/$path"
+  for d in $(grep -E "^$path:" "$MU/modules.dep" | cut -d: -f2); do add_mod "$(basename "${d%.zst}" .ko)"; done
+}
+for m in $want; do add_mod "$m"; done
+depmod -b "$R/usr" "$V"
+
+echo "== version files"
+BUILD_ID="$(date -u +%Y%m%d%H%M%S)-$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+echo "Zig OS $VERSION ($(date -u +%F))" > "$R/etc/zigos/version"
+echo universal > "$R/etc/zigos/edition"
+echo "$TAG" > "$R/etc/zigos/release-tag"
+date -u +%F > "$R/etc/zigos/build-date"
+echo "https://api.github.com/repos/Wolf-G88/Zig-OS/releases/latest" > "$R/etc/zigos/update-url"
+echo "$BUILD_ID" > "$R/etc/zigos/build-id"
+echo "$BUILD_ID" > "$B/iso/zigos/build-id"
+
+echo "== pack"
+# BIOS start: VESA mode for the generic framebuffer when no graphics driver fits (UEFI has GOP)
+grep -q "vga=791" "$B/iso/boot/isolinux/isolinux.cfg" || sed -i "s|^  APPEND |  APPEND vga=791 |" "$B/iso/boot/isolinux/isolinux.cfg"
+rm -f "$B/iso/zigos/usr.sqfs"
+mksquashfs "$US" "$B/iso/zigos/usr.sqfs" -comp zstd -Xcompression-level 19 -b 1M -no-progress -quiet -all-root
+(cd "$R" && find . | LC_ALL=C sort | cpio -o -H newc --quiet -R 0:0) | zstd -q -19 -T0 -f -o "$B/iso/boot/initrd.zst"
+rm -f "$B/efiboot.img"
+mkfs.vfat -C -n ZIGOS "$B/efiboot.img" 8192 >/dev/null
+mmd -i "$B/efiboot.img" ::/EFI ::/EFI/BOOT
+mcopy -i "$B/efiboot.img" "$B/iso/EFI/BOOT/BOOTX64.EFI" "$B/iso/EFI/BOOT/grubx64.efi" "$B/iso/EFI/BOOT/mmx64.efi" ::/EFI/BOOT/
+cp /usr/lib/ISOLINUX/isolinux.bin /usr/lib/syslinux/modules/bios/ldlinux.c32 "$B/iso/boot/isolinux/"
+rm -f "$B/iso/boot/isolinux/boot.cat" "$OUT"
+xorriso -as mkisofs -iso-level 3 -full-iso9660-filenames -volid ZIGOS \
+  -isohybrid-mbr /usr/lib/ISOLINUX/isohdpfx.bin \
+  -b boot/isolinux/isolinux.bin -c boot/isolinux/boot.cat -no-emul-boot -boot-load-size 4 -boot-info-table \
+  -eltorito-alt-boot -e --interval:appended_partition_2:all:: -no-emul-boot -isohybrid-gpt-basdat \
+  -append_partition 2 C12A7328-F81F-11D2-BA4B-00A0C93EC93B "$B/efiboot.img" \
+  -output "$OUT" "$B/iso" 2>&1 | grep -iE 'error|fail' || true
+size=$(stat -c %s "$OUT")
+echo "$OUT: $((size >> 20)) MB, build $BUILD_ID, tag $TAG"
+[ "$size" -lt $((695 << 20)) ] || { echo "ISO is too big for a CD-R"; exit 1; }
+(cd "$(dirname "$OUT")" && sha256sum "$(basename "$OUT")" > "$(basename "$OUT").sha256")

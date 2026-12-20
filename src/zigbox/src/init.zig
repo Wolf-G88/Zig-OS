@@ -56,7 +56,11 @@ pub fn run() noreturn {
     }
     // Installed universal system: this is the initramfs. Load the disk drivers, find the
     // Zig OS partition and continue from it.
-    if (inInitramfs() and cmdlineHas("root=")) switchRoot();
+    if (inInitramfs() and cmdlineHas("root=")) {
+        switchRoot();
+        // only back here when the disk was not found or could not be opened
+        rescue();
+    }
     var hb: [64]u8 = undefined;
     const host_file = sys.readFile("/etc/hostname", &hb) orelse "zigos";
     const host = std.mem.trim(u8, host_file, " \n");
@@ -197,6 +201,61 @@ fn findRoot(buf: []u8) ?[*:0]const u8 {
     return null;
 }
 
+const storage_mods = [_][]const u8{
+    "vmd",           "nvme",          "ahci",     "ata_piix",    "ata_generic",   "pata_acpi",
+    "sdhci_pci",     "sdhci_acpi",    "mmc_block", "rtsx_pci_sdmmc", "rtsx_usb_sdmmc", "cqhci",
+    "ufshcd_pci",    "usb_storage",   "uas",      "xhci_pci",    "ehci_pci",      "ohci_pci",
+    "uhci_hcd",      "virtio_blk",    "virtio_scsi", "megaraid_sas", "hv_storvsc", "vmw_pvscsi",
+};
+
+/// The installed system's disk was not found: say why in plain words and give a shell.
+/// Never falls through to the live start-up scripts.
+fn rescue() noreturn {
+    sys.err("\n\x1b[1;31mZig OS could not find its drive (the partition named zigos-root).\x1b[0m\n\n");
+    sys.err("What usually fixes it:\n");
+    sys.err("  1. Turn the computer off and on once (some drives wake up slowly).\n");
+    sys.err("  2. In the computer's setup screen (BIOS/UEFI), set the storage / SATA mode to AHCI\n");
+    sys.err("     instead of RAID or Intel RST, then start again.\n");
+    sys.err("  3. If the drive was moved from another computer, check its cable or adapter.\n");
+    sys.err("  4. Start from the Zig OS USB stick and choose \"Repair or update Zig OS\" in the\n");
+    sys.err("     menu. Your files are kept.\n\n");
+    sys.err("Disks this computer sees:\n");
+    var it = @import("tools.zig").DirIter.open("/sys/class/block");
+    if (it) |*d| {
+        defer d.close();
+        while (d.next()) |e| {
+            if (e.name[0] == '.' or std.mem.startsWith(u8, e.name, "loop") or std.mem.startsWith(u8, e.name, "ram")) continue;
+            sys.eprint("  {s}\n", .{e.name});
+        }
+    }
+    sys.err("\nType reboot to restart, or poweroff to turn the computer off.\n");
+    while (true) {
+        const pid = spawnRescueShell();
+        var status: u32 = 0;
+        while (true) {
+            const rc = linux.wait4(-1, &status, 0, null);
+            if (!sys.ok(rc)) break;
+            if (@as(linux.pid_t, @intCast(rc)) == pid) break;
+        }
+        sys.sleepMs(300);
+    }
+}
+
+fn spawnRescueShell() linux.pid_t {
+    const rc = linux.fork();
+    if (!sys.ok(rc)) return -1;
+    if (rc != 0) return @intCast(rc);
+    _ = linux.setsid();
+    const fd = sys.open("/dev/console", .{ .ACCMODE = .RDWR }, 0) orelse linux.exit(1);
+    _ = linux.ioctl(fd, linux.T.IOCSCTTY, 1);
+    _ = linux.dup2(fd, 0);
+    _ = linux.dup2(fd, 1);
+    _ = linux.dup2(fd, 2);
+    const argv = [_:null]?[*:0]const u8{"-sh"};
+    _ = linux.execve("/bin/sh", &argv, envp);
+    linux.exit(127);
+}
+
 fn switchRoot() void {
     const mod = @import("mod.zig");
     var db: [64]u8 = undefined;
@@ -206,12 +265,12 @@ fn switchRoot() void {
         _ = mod.coldplugOnce();
         dev = findRoot(&db);
         if (dev != null) break;
+        // After 5 s, load every disk controller driver we carry, whether or not the hardware
+        // announced itself (Intel VMD/RST NVMe, card readers, UFS, USB disks).
+        if (tries == 10) mod.loadNames(&storage_mods);
         sys.sleepMs(500);
     }
-    const d = dev orelse {
-        sys.err("\x1b[1;31mZig OS: the Zig OS partition (zigos-root) was not found.\x1b[0m\n");
-        return;
-    };
+    const d = dev orelse return;
     sys.mkdirP("/newroot", 0o755);
     const rc = linux.mount(d, "/newroot", "ext4", linux.MS.NOATIME, 0);
     if (!sys.ok(rc)) {

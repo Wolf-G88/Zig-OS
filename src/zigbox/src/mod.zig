@@ -311,3 +311,16 @@ test "glob" {
     try std.testing.expect(glob("acpi*:PNP0C0[9A]:*", "acpi:PNP0C0A:"));
     try std.testing.expect(!glob("acpi*:PNP0C0[!A]:*", "acpi:PNP0C0A:"));
 }
+
+/// Load modules by name, quietly (missing ones are skipped). For the boot fallback.
+pub fn loadNames(names: []const []const u8) void {
+    const db = Db.load() orelse return;
+    defer {
+        gpa.free(db.dep);
+        if (db.alias.len > 0) gpa.free(db.alias);
+    }
+    for (names) |n| {
+        var nb: [128]u8 = undefined;
+        _ = loadModule(db, normName(&nb, n), 0);
+    }
+}
