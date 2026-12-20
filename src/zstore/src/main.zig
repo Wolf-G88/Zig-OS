@@ -17,6 +17,7 @@ pub const c = @cImport({
 });
 
 const alloc = std.heap.c_allocator;
+const runas = @import("runas.zig");
 const REMOTE = "flathub";
 const DEFAULT_REPO_URL = "https://dl.flathub.org/repo/flathub.flatpakrepo";
 const ARCH = "x86_64";
@@ -106,6 +107,14 @@ fn runApp(id: []const u8) u8 {
     }
     var argv = [_:null]?[*:0]const u8{ "/usr/bin/flatpak", "run", idz.ptr, extra, null };
     if (extra == null) argv[3] = null;
+    if (std.posix.geteuid() == 0) {
+        // decided before it starts, from the policy (never a retry after a failure)
+        if (runas.policy(id) == .user) {
+            _ = runas.execAsUser(id);
+            std.debug.print("zstore: could not start {s} as the normal account\n", .{id});
+            return 1; // never falls back to admin
+        }
+    }
     std.posix.execveZ("/usr/bin/flatpak", @ptrCast(&argv), @ptrCast(std.c.environ)) catch {};
     return 1;
 }

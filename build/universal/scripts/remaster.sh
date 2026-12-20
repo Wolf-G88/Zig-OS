@@ -49,7 +49,8 @@ cp "$S/out/zigos-update" "$US/bin/zigos-update"
 cp "$S/zadmin/zig-out/bin/zadmin" "$US/sbin/zadmin"
 install -m 4755 "$S/zadmin/zig-out/bin/zoo" "$US/bin/zoo"
 # USB sticks: load their drivers at start-up (some PCs never ask for them)
-printf 'modprobe usb_storage\nmodprobe uas\n' > "$R/etc/rc.d/06-usb-storage.sh"
+printf 'modprobe usb_storage\nmodprobe uas\nmodprobe udf\nmodprobe isofs\necho 2000 > /sys/module/block/parameters/events_dfl_poll_msecs\n' > "$R/etc/rc.d/06-usb-storage.sh"
+cp "$HOME/zp/fix2/files/etc/zigos/app-policy" "$R/etc/zigos/app-policy" 2>/dev/null || true
 # window icons for the dock (zdesk finds Icon= through the app's .desktop file)
 cat > "$US/share/applications/zsettings.desktop" <<'EOF'
 [Desktop Entry]
