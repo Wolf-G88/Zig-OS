@@ -33,6 +33,8 @@ echo "== build the Zig programs"
 (cd "$S/zsettings" && zig build --release=safe)
 (cd "$S/zadmin" && zig build --release=small)
 for p in zterm zedit zupdater; do (cd "$S/$p" && zig build --release=small); done
+(cd "$S/zstore" && zig build --release=safe)
+(cd "$S/zmount" && zig build --release=small)
 (cd "$S/zupdate" && zig build-exe src/main.zig -O ReleaseSmall -target x86_64-linux-musl -femit-bin=../out/zigos-update && rm -f ../out/zigos-update.o)
 
 echo "== install them"
@@ -44,6 +46,8 @@ done
 cp "$S/out/zdesk" "$US/bin/zdesk"
 cp "$S/zfiles/zig-out/bin/zfiles" "$US/bin/zfiles"
 cp "$S/zsettings/zig-out/bin/zsettings" "$US/bin/zsettings"
+cp "$S/zstore/zig-out/bin/zstore" "$US/bin/zstore"
+cp "$S/zmount/zig-out/bin/zmount" "$US/bin/zmount"
 for p in zterm zedit zupdater; do cp "$S/$p/zig-out/bin/$p" "$US/bin/$p"; done
 cp "$S/out/zigos-update" "$US/bin/zigos-update"
 cp "$S/zadmin/zig-out/bin/zadmin" "$US/sbin/zadmin"
