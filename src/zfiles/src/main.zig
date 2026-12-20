@@ -301,6 +301,14 @@ fn drawDrive(size: c_int, kind: []const u8) *c.GdkPixbuf {
             c.cairo_rectangle(cr, x, f * 0.14, f * 0.05, f * 0.14);
             c.cairo_fill(cr);
         }
+    } else if (std.mem.eql(u8, kind, "cd")) {
+        // disc
+        c.cairo_set_source_rgb(cr, 0.78, 0.8, 0.85);
+        c.cairo_arc(cr, f * 0.5, f * 0.5, f * 0.42, 0, 2 * std.math.pi);
+        c.cairo_fill(cr);
+        setRgb(cr, rgb(0x6b7280), 1.0);
+        c.cairo_arc(cr, f * 0.5, f * 0.5, f * 0.12, 0, 2 * std.math.pi);
+        c.cairo_fill(cr);
     } else if (std.mem.eql(u8, kind, "usb")) {
         // USB stick: plug + body
         c.cairo_set_source_rgb(cr, 0.75, 0.77, 0.8);
@@ -603,6 +611,16 @@ fn loadComputer() void {
         defer alloc.free(p);
         add.row(folder_icon, d, p);
     }
+    // the computer's own disk (not on the live USB, where / is in memory)
+    if (std.fs.accessAbsolute("/etc/zigos/live", .{})) |_| {} else |_| {
+        const icon = drawDrive(ICON, "disk");
+        defer c.g_object_unref(icon);
+        var fb: [32]u8 = undefined;
+        var tb: [32]u8 = undefined;
+        const n = fmtZ("Local disk (Zig OS)\n{s} free of {s}", .{ humanSize(freeSpace("/"), &fb), humanSize(totalSpace("/"), &tb) });
+        defer alloc.free(n);
+        add.row(icon, n, "/");
+    }
     // Clear old eject buttons.
     const kids = c.gtk_container_get_children(@ptrCast(computer_eject_box));
     var k = kids;
@@ -617,7 +635,7 @@ fn loadComputer() void {
         var name: [:0]u8 = undefined;
         if (d.mountpoint.len > 0) {
             var hb: [32]u8 = undefined;
-            name = fmtZ("{s}\n{s} free", .{ title, humanSize(freeSpace(d.mountpoint), &hb) });
+            name = if (std.mem.eql(u8, d.kind, "cd")) fmtZ("{s}\ndisc (read-only)", .{title}) else fmtZ("{s}\n{s} free", .{ title, humanSize(freeSpace(d.mountpoint), &hb) });
             mounted += 1;
             const lbl = fmtZ("⏏  {s}", .{title});
             defer alloc.free(lbl);
@@ -641,6 +659,16 @@ fn loadComputer() void {
     updateStatus();
     c.gtk_label_set_text(@ptrCast(free_label), "");
     watchFolder();
+}
+
+fn totalSpace(path: []const u8) u64 {
+    const pz = dupZ(path);
+    defer alloc.free(pz);
+    const f = c.g_file_new_for_path(pz.ptr);
+    defer c.g_object_unref(f);
+    const info = c.g_file_query_filesystem_info(f, "filesystem::size", null, null) orelse return 0;
+    defer c.g_object_unref(info);
+    return c.g_file_info_get_attribute_uint64(info, "filesystem::size");
 }
 
 fn freeSpace(path: []const u8) u64 {
@@ -2058,6 +2086,11 @@ fn runZmount(args: []const []const u8, out: *?[:0]u8, err_out: *?[:0]u8) bool {
 fn driveTitle(d: *const Drive) [:0]u8 {
     var sb: [32]u8 = undefined;
     const size = humanSize(d.bytes, &sb);
+    if (std.mem.eql(u8, d.kind, "cd")) {
+        if (d.bytes == 0) return dupZ("DVD drive (no disc)");
+        if (d.label.len > 0) return fmtZ("DVD: {s}", .{d.label});
+        return dupZ("DVD drive");
+    }
     if (d.label.len > 0) return fmtZ("{s} ({s})", .{ d.label, size });
     if (std.mem.eql(u8, d.kind, "sd")) return fmtZ("SD card ({s})", .{size});
     if (d.model.len > 0) return fmtZ("{s} ({s})", .{ d.model, size });

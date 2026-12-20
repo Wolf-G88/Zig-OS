@@ -33,6 +33,8 @@ echo "== build the Zig programs"
 (cd "$S/zsettings" && zig build --release=safe)
 (cd "$S/zadmin" && zig build --release=small)
 for p in zterm zedit zupdater; do (cd "$S/$p" && zig build --release=small); done
+(cd "$S/zstore" && zig build --release=safe)
+(cd "$S/zmount" && zig build --release=small)
 (cd "$S/zupdate" && zig build-exe src/main.zig -O ReleaseSmall -target x86_64-linux-musl -femit-bin=../out/zigos-update && rm -f ../out/zigos-update.o)
 
 echo "== install them"
@@ -44,12 +46,18 @@ done
 cp "$S/out/zdesk" "$US/bin/zdesk"
 cp "$S/zfiles/zig-out/bin/zfiles" "$US/bin/zfiles"
 cp "$S/zsettings/zig-out/bin/zsettings" "$US/bin/zsettings"
+cp "$S/zstore/zig-out/bin/zstore" "$US/bin/zstore"
+cp "$S/zmount/zig-out/bin/zmount" "$US/bin/zmount"
 for p in zterm zedit zupdater; do cp "$S/$p/zig-out/bin/$p" "$US/bin/$p"; done
 cp "$S/out/zigos-update" "$US/bin/zigos-update"
 cp "$S/zadmin/zig-out/bin/zadmin" "$US/sbin/zadmin"
 install -m 4755 "$S/zadmin/zig-out/bin/zoo" "$US/bin/zoo"
 # USB sticks: load their drivers at start-up (some PCs never ask for them)
-printf 'modprobe usb_storage\nmodprobe uas\n' > "$R/etc/rc.d/06-usb-storage.sh"
+printf 'modprobe usb_storage\nmodprobe uas\nmodprobe udf\nmodprobe isofs\necho 2000 > /sys/module/block/parameters/events_dfl_poll_msecs\n' > "$R/etc/rc.d/06-usb-storage.sh"
+# App Store apps: which account each runs as (unlisted = the normal account)
+printf '%s\n' "# Which account an App Store app runs as. One line per app:  APP.ID user   or   APP.ID admin" \
+  "# Apps not listed run as your normal account (no admin rights). Give an app admin rights" \
+  "# only if it really needs them, for example:  org.example.App admin" > "$R/etc/zigos/app-policy"
 # window icons for the dock (zdesk finds Icon= through the app's .desktop file)
 cat > "$US/share/applications/zsettings.desktop" <<'EOF'
 [Desktop Entry]

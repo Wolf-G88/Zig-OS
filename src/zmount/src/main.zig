@@ -77,7 +77,7 @@ fn devName(arg: []const u8) []const u8 {
     return if (std.mem.startsWith(u8, arg, "/dev/")) arg[5..] else arg;
 }
 
-const Kind = enum { usb, sd, disk };
+const Kind = enum { usb, sd, disk, cd };
 
 const Part = struct {
     name: [32]u8 = undefined,
@@ -110,7 +110,9 @@ fn setStr(dst: []u8, len: *usize, s: []const u8) void {
 fn externalKind(disk: []const u8) ?Kind {
     if (std.mem.startsWith(u8, disk, "loop") or std.mem.startsWith(u8, disk, "ram") or
         std.mem.startsWith(u8, disk, "zram") or std.mem.startsWith(u8, disk, "dm-") or
-        std.mem.startsWith(u8, disk, "md") or std.mem.startsWith(u8, disk, "sr")) return null;
+        std.mem.startsWith(u8, disk, "md")) return null;
+    // DVD / CD drives: always listed (empty or not), opened read-only
+    if (std.mem.startsWith(u8, disk, "sr")) return .cd;
     var pb: [256]u8 = undefined;
     var buf: [64]u8 = undefined;
     if (std.mem.startsWith(u8, disk, "mmcblk")) {
@@ -248,7 +250,7 @@ fn listParts(parts: []Part) usize {
         if (boot.has(e.name)) continue; // the stick Zig OS runs from
         var pb: [256]u8 = undefined;
         const disk_bytes = readU64(std.fmt.bufPrint(&pb, "/sys/block/{s}/size", .{e.name}) catch continue) * 512;
-        if (disk_bytes == 0) continue; // empty card reader slot
+        if (disk_bytes == 0 and kind != .cd) continue; // empty card reader slot (an empty DVD drive stays)
         var mbuf: [64]u8 = undefined;
         const model = diskModel(e.name, kind, &mbuf);
         var sub = std.fs.openDirAbsolute(std.fmt.bufPrint(&pb, "/sys/block/{s}", .{e.name}) catch continue, .{ .iterate = true }) catch continue;
@@ -488,6 +490,7 @@ fn cmdMount(arg: []const u8) u8 {
         out().print("{s}\n", .{mp}) catch {};
         return 0;
     }
+    if (p.kind == .cd) return mountDisc(name, p.bytes);
     var devb: [64]u8 = undefined;
     const dev = std.fmt.bufPrint(&devb, "/dev/{s}\x00", .{name}) catch return 1;
     const fs = probe(dev[0 .. dev.len - 1]) orelse return fail("can't read {s}", .{name});
@@ -502,6 +505,7 @@ fn cmdMount(arg: []const u8) u8 {
             .usb => "USB drive",
             .sd => "SD card",
             .disk => "Drive",
+            .cd => "DVD",
         },
         friendlySize(p.bytes, &sb),
     }) catch "Drive";
@@ -609,6 +613,11 @@ fn cmdEject(arg: []const u8) u8 {
         if (unmountOne(p.nameS()) != 0) return 1;
     }
     linux.sync();
+    if (std.mem.startsWith(u8, d, "sr")) {
+        openTray(d);
+        out().print("safe to remove\n", .{}) catch {};
+        return 0;
+    }
     // USB disks: tell the kernel to drop the device so it can be pulled out safely.
     // SD cards have no such switch; unmounted and flushed is enough.
     if (std.mem.startsWith(u8, d, "sd")) {
@@ -621,4 +630,42 @@ fn cmdEject(arg: []const u8) u8 {
     }
     out().print("safe to remove\n", .{}) catch {};
     return 0;
+}
+
+// ---------------------------------------------------------------- DVD / CD
+
+/// Movie DVDs are UDF (with an ISO 9660 copy), data CDs ISO 9660: try both, read-only,
+/// under /media/<disc label> or /media/DVD.
+fn mountDisc(name: []const u8, bytes: u64) u8 {
+    if (bytes == 0) return fail("there is no disc in the drive", .{});
+    var devb: [64]u8 = undefined;
+    const dev = std.fmt.bufPrint(&devb, "/dev/{s}\x00", .{name}) catch return 1;
+    const fs = probe(dev[0 .. dev.len - 1]);
+    var nb: [80]u8 = undefined;
+    const base = if (fs != null and fs.?.label().len > 0) safeName(fs.?.label(), &nb) else "DVD";
+    std.fs.makeDirAbsolute("/media") catch {};
+    var mpb: [160]u8 = undefined;
+    const mp = std.fmt.bufPrint(&mpb, "/media/{s}\x00", .{base}) catch return 1;
+    std.fs.makeDirAbsolute(mp[0 .. mp.len - 1]) catch {};
+    const flags: u32 = linux.MS.NOSUID | linux.MS.NODEV | linux.MS.RDONLY;
+    var e: linux.E = .NODEV;
+    for ([_][]const u8{ "udf\x00", "iso9660\x00" }) |t| {
+        e = linux.E.init(linux.mount(@ptrCast(dev.ptr), @ptrCast(mp.ptr), @ptrCast(t.ptr), flags, 0));
+        if (e == .SUCCESS) break;
+    }
+    if (e != .SUCCESS) {
+        std.fs.deleteDirAbsolute(mp[0 .. mp.len - 1]) catch {};
+        return fail("can't read the disc: {s}", .{@tagName(e)});
+    }
+    out().print("{s}\n", .{mp[0 .. mp.len - 1]}) catch {};
+    return 0;
+}
+
+/// Open the drive tray (CDROMEJECT).
+fn openTray(name: []const u8) void {
+    var devb: [64]u8 = undefined;
+    const dev = std.fmt.bufPrint(&devb, "/dev/{s}", .{name}) catch return;
+    const f = std.fs.openFileAbsolute(dev, .{ .lock_nonblocking = true }) catch return;
+    defer f.close();
+    _ = linux.ioctl(f.handle, 0x5309, 0);
 }
