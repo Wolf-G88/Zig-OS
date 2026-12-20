@@ -2247,7 +2247,11 @@ pub fn main() !void {
     S.display = c.wl_display_create() orelse return error.NoDisplay;
     desktop.init();
     S.backend = c.wlr_backend_autocreate(S.display, &S.session) orelse return error.NoBackend;
-    S.renderer = c.wlr_renderer_autocreate(S.backend) orelse return error.NoRenderer;
+    // Old or unsupported GPUs (no working OpenGL ES / EGL): fall back to software drawing.
+    S.renderer = c.wlr_renderer_autocreate(S.backend) orelse blk: {
+        _ = c.setenv("WLR_RENDERER", "pixman", 1);
+        break :blk c.wlr_renderer_autocreate(S.backend) orelse return error.NoRenderer;
+    };
     _ = c.wlr_renderer_init_wl_display(S.renderer, S.display);
     S.allocator = c.wlr_allocator_autocreate(S.backend, S.renderer) orelse return error.NoAllocator;
 
