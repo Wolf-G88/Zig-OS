@@ -48,6 +48,8 @@ for p in zterm zedit zupdater; do cp "$S/$p/zig-out/bin/$p" "$US/bin/$p"; done
 cp "$S/out/zigos-update" "$US/bin/zigos-update"
 cp "$S/zadmin/zig-out/bin/zadmin" "$US/sbin/zadmin"
 install -m 4755 "$S/zadmin/zig-out/bin/zoo" "$US/bin/zoo"
+# USB sticks: load their drivers at start-up (some PCs never ask for them)
+printf 'modprobe usb_storage\nmodprobe uas\n' > "$R/etc/rc.d/06-usb-storage.sh"
 # window icons for the dock (zdesk finds Icon= through the app's .desktop file)
 cat > "$US/share/applications/zsettings.desktop" <<'EOF'
 [Desktop Entry]

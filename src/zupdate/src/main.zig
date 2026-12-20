@@ -11,6 +11,7 @@
 //! ZIGOS_EXTRA_CA          extra CA file (testing behind a proxy)
 const std = @import("std");
 const fastsha = @import("fastsha.zig");
+const timesync = @import("timesync.zig");
 const linux = std.os.linux;
 
 const gpa = std.heap.page_allocator;
@@ -172,8 +173,13 @@ fn check(arena: std.mem.Allocator) u8 {
 }
 
 fn watch() u8 {
-    // the live stick has nothing to update; its menu offers "Update" for an installed disk instead
-    if (std.fs.accessAbsolute("/run/zigos-media/zigos/usr.sqfs", .{})) |_| return 0 else |_| {}
+    // the live stick has nothing to update (its menu offers "Update" for an installed disk), but
+    // it needs the right clock too: https (App Store, Firefox) fails when it is hours off
+    if (std.fs.accessAbsolute("/run/zigos-media/zigos/usr.sqfs", .{})) |_| {
+        timesync.untilDone();
+        return 0;
+    } else |_| {}
+    if (std.Thread.spawn(.{}, timesync.untilDone, .{})) |t| t.detach() else |_| {}
     std.Thread.sleep(120 * std.time.ns_per_s);
     while (true) {
         var arena = std.heap.ArenaAllocator.init(gpa);
@@ -519,6 +525,11 @@ pub fn main() u8 {
     const cmd = args.next() orelse "check";
     if (std.mem.eql(u8, cmd, "check")) return check(arena.allocator());
     if (std.mem.eql(u8, cmd, "watch")) return watch();
+    if (std.mem.eql(u8, cmd, "timesync")) {
+        if (!timesync.once(true)) return 1;
+        timesync.addFlathub();
+        return 0;
+    }
     if (std.mem.eql(u8, cmd, "install")) {
         const r = args.next() orelse "";
         return install(arena.allocator(), std.mem.eql(u8, r, "--repair"));
