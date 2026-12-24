@@ -20,7 +20,7 @@ const mounts = [_]Mount{
 
 const base_env = [_][*:0]const u8{
     "HOME=/root",
-    "PATH=/bin:/sbin:/usr/bin:/usr/sbin",
+    "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
     "TERM=linux",
     "SHELL=/bin/sh",
     "USER=root",

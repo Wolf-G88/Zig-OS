@@ -2222,7 +2222,10 @@ fn launchStoreApp(row: usize) void {
     const fid = apps.flatpakId(&apps.list[row], &pbuf);
     var cb: [300:0]u8 = undefined;
     var rb: [300]u8 = undefined;
-    const cmd = if (addons.runnerFor(fid, &rb)) |r|
+    const local = apps.localPath(&apps.list[row]);
+    const cmd = if (local.len > 0)
+        std.fmt.bufPrintZ(&cb, "/usr/bin/zdesk --open-app '{s}'", .{local}) catch return
+    else if (addons.runnerFor(fid, &rb)) |r|
         std.fmt.bufPrintZ(&cb, "{s}", .{r}) catch return
     else
         std.fmt.bufPrintZ(&cb, "/usr/bin/zstore --run '{s}'", .{fid}) catch return;
@@ -2259,6 +2262,10 @@ pub fn main() !void {
     if (args.next()) |a1| if (std.mem.eql(u8, a1, "--addons-boot")) {
         addons.bootAll();
         return;
+    } else if (std.mem.eql(u8, a1, "--open-app")) {
+        // menu entries and shortcuts of apps that came with their own installer
+        if (args.next()) |p| apps.openDesktopFile(p);
+        std.process.exit(1);
     };
     c.wlr_log_init(c.WLR_ERROR, null);
     font.small = gfx.Font.load(@embedFile("font20.psf"));

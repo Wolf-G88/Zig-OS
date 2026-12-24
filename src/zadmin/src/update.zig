@@ -1,7 +1,7 @@
 //! zigos-install --update: replace the system parts of an installed Zig OS with the
 //! ones from this (newer) live USB, keeping the person's files and settings.
 //!
-//! Kept: /home /root /var /opt (except the .sqfs images) /etc/passwd shadow group
+//! Kept: /home /root /var /usr/local /opt (except the .sqfs images) /etc/passwd shadow group
 //! hostname hosts fstab localtime /etc/zigos/* (account, saved Wi-Fi), swap file,
 //! UEFI boot entry.
 //! Replaced: every other top-level system entry (/usr /bin /sbin /lib ...),
@@ -282,7 +282,7 @@ pub fn main(kernel: []const u8) u8 {
     for (repl.items, 0..) |nm, k| sys.print("{s}/{s}", .{ if (k > 0) ", " else "", nm });
     sys.out("), /etc/rc.d, system settings files, Firefox/WebKit images, kernel\n");
     sys.print("  Kept:          /home, accounts and passwords (desktop user: {s}), computer name,\n", .{acct.sessionUser(target, &ub) orelse "?"});
-    sys.out("                 saved Wi-Fi, /root, /var, swap file, boot entry\n");
+    sys.out("                 saved Wi-Fi, /root, /var, /usr/local, swap file, boot entry\n");
 
     // Space: new system copy + .sqfs images, plus 10 %.
     var need = copy.Stats{};
@@ -347,6 +347,7 @@ pub fn main(kernel: []const u8) u8 {
     linux.sync();
 
     // ------------------------------------------------------------ swap in
+    var ust: linux.Stat = undefined;
     inst.step("Switching to the new system");
     for (repl.items) |nm| {
         var a: [256]u8 = undefined;
@@ -358,6 +359,13 @@ pub fn main(kernel: []const u8) u8 {
             if (!sys.ok(linux.renameat2(linux.AT.FDCWD, s, linux.AT.FDCWD, t, RENAME_EXCHANGE)))
                 sys.print("  could not swap /{s}\n", .{nm});
         } else _ = linux.rename(s, t);
+    }
+    // Programs people installed themselves (sh install.sh) live in /usr/local. The image has
+    // none, so bring the old one back; if it ever has one, the person's still wins.
+    if (sys.ok(linux.lstat(stage ++ "/sys/usr/local", &ust))) {
+        if (!sys.ok(linux.rename(stage ++ "/sys/usr/local", target ++ "/usr/local")) and
+            !sys.ok(linux.renameat2(linux.AT.FDCWD, stage ++ "/sys/usr/local", linux.AT.FDCWD, target ++ "/usr/local", RENAME_EXCHANGE)))
+            sys.out("  could not keep /usr/local\n");
     }
     // /etc/rc.d as a whole (so removed boot scripts go away), the rest file by file.
     var rcs: linux.Stat = undefined;
@@ -385,6 +393,9 @@ pub fn main(kernel: []const u8) u8 {
             _ = linux.chmod(p, 0o4755);
         }
     }
+    // the new library list does not know the libraries of the person's own programs
+    if (sys.exists(target ++ "/usr/local/lib"))
+        _ = sys.run(&.{ "/usr/sbin/ldconfig.real", "-r", target }, true);
     copyVersion();
     linux.sync();
     sys.out("  system programs and settings updated\n");

@@ -80,7 +80,8 @@ echo "== Ubuntu packages"
 P=$B/pkg; mkdir -p "$P"
 (cd "$DL" && for p in yaru-theme-icon librsvg2-2 librsvg2-common shim-signed linux-firmware-amd-graphics \
      linux-firmware-qualcomm-wireless linux-firmware-marvell-wireless linux-firmware-misc libarchive-tools \
-     bash coreutils sed mawk findutils diffutils psmisc less nano procps curl libcurl4t64 file libmagic1t64 libmagic-mgc libattr1; do
+     bash coreutils sed mawk findutils diffutils psmisc less nano procps curl libcurl4t64 file libmagic1t64 libmagic-mgc libattr1 \
+     grep gzip debianutils; do
    ls ${p}_*.deb >/dev/null 2>&1 || apt-get download -q "$p" 2>&1 | grep -v '^W:' || true
    dpkg-deb -x ${p}_*.deb "$P"
  done)
@@ -92,18 +93,27 @@ gtk-update-icon-cache -q -f -t "$US/share/icons/Yaru"
 # archives: tar / unzip in the terminal, "Extract here" in Files (uses the ISO's libarchive)
 cp "$P/usr/bin/bsdtar" "$P/usr/bin/bsdunzip" "$P/usr/bin/bsdcat" "$US/bin/"
 ln -sf bsdtar "$US/bin/tar"; ln -sf bsdunzip "$US/bin/unzip"
-# standard terminal tools (bash, sed, awk, find, date, df, diff, curl, nano, ...): only names
-# zigbox does not provide, so /bin (zigbox, first in PATH) keeps its own versions
+# standard terminal tools (bash, coreutils, grep, sed, awk, find, diff, curl, nano, ...), all of
+# them: install scripts use options zigbox's small versions lack (cp A B DIR, ls -R, ...). In the
+# desktop /usr/bin comes before /bin, so they win there; zigbox stays in /bin for the boot
 for f in "$P"/usr/bin/* "$P"/usr/sbin/*; do
   n=${f##*/}; d=${f%/*}; d=${d#$P/usr}
   [ -f "$f" ] && [ ! -L "$f" ] || continue
-  [ -e "$B/initrd/bin/$n" ] && continue
   [ -e "$US$d/$n" ] || cp "$f" "$US$d/$n"
 done
 for so in libattr.so.1 libcurl.so.4 libmagic.so.1; do
   [ -e "$US/lib/x86_64-linux-gnu/$so" ] || cp -L "$P/usr/lib/x86_64-linux-gnu/$so" "$US/lib/x86_64-linux-gnu/$so"
 done
 mkdir -p "$US/lib/file" "$US/share/misc"; cp "$P/usr/lib/file/magic.mgc" "$US/lib/file/"; ln -sf ../../lib/file/magic.mgc "$US/share/misc/magic.mgc"
+[ -e "$US/bin/which" ] || cp "$P/usr/bin/which.debianutils" "$US/bin/which"
+cat > "$R/etc/bash.bashrc" <<'EOF'
+# Zig OS: settings for the Terminal (bash)
+[ -z "$PS1" ] && return
+shopt -s checkwinsize histappend
+PS1='\[\e[1;36m\]zigos\[\e[0m\]:\[\e[1;34m\]\w\[\e[0m\]\$ '
+alias ls='ls --color=auto'
+alias grep='grep --color=auto'
+EOF
 ln -sf mawk "$US/bin/awk"; ln -sf /usr/bin/bash "$B/initrd/bin/bash"
 # SVG support for icons (librsvg + its gdk-pixbuf loader)
 L=usr/lib/x86_64-linux-gnu
@@ -147,6 +157,12 @@ add_mod() {
 for m in $want; do add_mod "$m"; done
 depmod -b "$R/usr" "$V"
 
+# library list (/etc/ld.so.cache): install scripts look libraries up with `ldconfig -p`
+ln -sf /usr/sbin/ldconfig "$R/sbin/ldconfig"; ln -sf /usr/sbin/ldconfig.real "$R/sbin/ldconfig.real"
+T=$B/ldroot; rm -rf "$T"; mkdir -p "$T"
+cp -al "$US" "$T/usr"; cp -a "$R/etc" "$T/etc"; ln -s usr/lib "$T/lib"; ln -s usr/lib64 "$T/lib64"
+/sbin/ldconfig -r "$T" 2>/dev/null; cp "$T/etc/ld.so.cache" "$R/etc/"; rm -rf "$T"
+
 echo "== version files"
 BUILD_ID="$(date -u +%Y%m%d%H%M%S)-$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n')"
 echo "Zig OS $VERSION ($(date -u +%F))" > "$R/etc/zigos/version"
@@ -157,11 +173,14 @@ echo "https://api.github.com/repos/Wolf-G88/Zig-OS/releases/latest" > "$R/etc/zi
 echo "$BUILD_ID" > "$R/etc/zigos/build-id"
 echo "$BUILD_ID" > "$B/iso/zigos/build-id"
 
+# debug info stays in the build folders (saves over 1 MB in the ISO)
+strip "$US/bin/zdesk" "$US/bin/zigos-drivers"
+
 echo "== pack"
 # BIOS start: VESA mode for the generic framebuffer when no graphics driver fits (UEFI has GOP)
 grep -q "vga=791" "$B/iso/boot/isolinux/isolinux.cfg" || sed -i "s|^  APPEND |  APPEND vga=791 |" "$B/iso/boot/isolinux/isolinux.cfg"
 rm -f "$B/iso/zigos/usr.sqfs"
-mksquashfs "$US" "$B/iso/zigos/usr.sqfs" -comp zstd -Xcompression-level 19 -b 1M -no-progress -quiet -all-root
+mksquashfs "$US" "$B/iso/zigos/usr.sqfs" -comp zstd -Xcompression-level 22 -b 1M -no-progress -quiet -all-root
 (cd "$R" && find . | LC_ALL=C sort | cpio -o -H newc --quiet -R 0:0) | zstd -q -19 -T0 -f -o "$B/iso/boot/initrd.zst"
 rm -f "$B/efiboot.img"
 mkfs.vfat -C -n ZIGOS "$B/efiboot.img" 8192 >/dev/null
