@@ -103,10 +103,12 @@ pub fn copyVersion() void {
     sys.mkdirs(target ++ "/etc/zigos", 0o755);
     _ = sys.writeFileAtomic(target ++ "/etc/zigos/version", std.fmt.bufPrint(&b, "{s}\n", .{v}) catch return, 0o644);
     // release tag and update address for online updates (zigos-update)
-    for ([_][]const u8{ "release-tag", "update-url", "edition" }) |nm| {
+    for ([_][]const u8{ "release-tag", "update-url", "edition", "build-date", "build-id", "app-policy" }) |nm| {
         var fb: [512]u8 = undefined;
         var pb: [96]u8 = undefined;
         var tp: [128]u8 = undefined;
+        // the person's own app policy stays; systems from before V1.1 get the default one
+        if (std.mem.eql(u8, nm, "app-policy") and sys.exists(target ++ "/etc/zigos/app-policy")) continue;
         const d = sys.readFile(sys.zfmt(&pb, "/etc/zigos/{s}", .{nm}), &fb) orelse continue;
         _ = sys.writeFileAtomic(std.mem.span(sys.zfmt(&tp, target ++ "/etc/zigos/{s}", .{nm})), d, 0o644);
     }
