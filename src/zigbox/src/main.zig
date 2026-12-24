@@ -10,6 +10,7 @@ pub fn main() u8 {
     const name = std.fs.path.basename(std.mem.span(argv[0]));
 
     if (std.mem.eql(u8, name, "init") or sys.linux.getpid() == 1) init.run();
+    if (std.mem.eql(u8, name, "sh") and argv.len >= 2) handOffToBash(argv);
     if (std.mem.eql(u8, name, "sh") or std.mem.eql(u8, name, "-sh") or std.mem.eql(u8, name, "zsh")) return sh.main(argv);
 
     // `zigbox ls /` or a symlink named `ls`.
@@ -24,6 +25,19 @@ pub fn main() u8 {
         return sh.runApplet(argv[1..]) orelse notFound(argv[1]);
     }
     return sh.runApplet(argv) orelse notFound(argv[0]);
+}
+
+/// Scripts and `sh -c` from other programs (app installers, launchers) expect a full POSIX
+/// shell, so once /usr is there `sh FILE` / `sh -c ...` run in bash (as sh, POSIX mode).
+/// Boot scripts are started as `zigbox sh FILE` and the interactive prompt stays zigbox's.
+fn handOffToBash(argv: [][*:0]u8) void {
+    const bash = "/usr/bin/bash";
+    if (sys.linux.access(bash, 1) != 0) return; // X_OK
+    var args: [64:null]?[*:0]const u8 = .{null} ** 64;
+    if (argv.len >= args.len) return;
+    args[0] = "sh";
+    for (argv[1..], 1..) |a, i| args[i] = a;
+    _ = sys.linux.execve(bash, &args, @ptrCast(std.os.environ.ptr));
 }
 
 fn notFound(n: [*:0]const u8) u8 {

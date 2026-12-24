@@ -179,7 +179,8 @@ pub fn main() u8 {
         }
     }
     if (n == 0) {
-        cmd[0] = std.posix.getenv("SHELL") orelse "/bin/sh";
+        // bash when it is there (scripts, loops and everything Linux guides show), else $SHELL
+        cmd[0] = if (std.fs.accessAbsolute("/usr/bin/bash", .{})) |_| "/usr/bin/bash" else |_| std.posix.getenv("SHELL") orelse "/bin/sh";
         n = 1;
     }
 
