@@ -85,6 +85,8 @@ pub const Entry = struct {
     part_guid: ?gpt.Guid,
     path: [96]u8 = undefined, // the loader file, "\\EFI\\BOOT\\BOOTX64.EFI"
     path_len: usize = 0,
+    /// ends in "RC": Insyde firmware (Acer) marks the entries it makes by itself that way
+    firmware_made: bool = false,
 
     pub fn name(e: *const Entry) []const u8 {
         return e.desc[0..e.desc_len];
@@ -113,6 +115,7 @@ fn parseEntry(num: u16) ?Entry {
         }
     }
     const end = @min(d.len, i + fpl);
+    e.firmware_made = std.mem.eql(u8, d[end..], "RC");
     while (i + 4 <= end) {
         const t = d[i];
         const st = d[i + 1];
@@ -281,8 +284,8 @@ pub fn addEntryNamed(desc: []const u8, part_num: u32, esp: gpt.Part, loader: []c
 }
 
 /// V1.0 to V1.4 ended the "Zig OS" entry with an empty string (two zero bytes) after its device
-/// path. An Acer (Insyde firmware) showed a garbled first line in its setup screen with it. That this
-/// is the reason is not proven, but no other tool writes it, so cut it off. Number and order stay.
+/// path, which no other tool writes. An Acer (Insyde firmware) lists such an entry as "<null string>"
+/// in its setup screen. That these bytes are the reason is likely, not proven. Number and order stay.
 pub fn tidyEntry(num: u16) bool {
     var nb: [16]u8 = undefined;
     const name = std.fmt.bufPrint(&nb, "Boot{X:0>4}", .{num}) catch return false;
@@ -322,25 +325,6 @@ pub fn removeDuplicates(esp_guid: gpt.Guid, keep: u16, log: *const fn ([]const u
 /// Remove entries for our EFI partition that carry another system's name.
 pub fn removeOtherNames(esp_guid: gpt.Guid, keep: u16, log: *const fn ([]const u8) void) void {
     removeOnEsp(esp_guid, keep, .other_names, log);
-}
-
-/// Take numbers without an entry behind them out of the boot order. Acer's setup screen shows
-/// each one as "null string".
-pub fn dropEmptySlots(log: *const fn ([]const u8) void) void {
-    var order: [128]u16 = undefined;
-    const on = bootOrder(&order);
-    var out: [128]u16 = undefined;
-    var m: usize = 0;
-    for (order[0..on]) |x| {
-        var nb: [16]u8 = undefined;
-        var pb: [160]u8 = undefined;
-        const name = std.fmt.bufPrint(&nb, "Boot{X:0>4}", .{x}) catch return;
-        if (!sys.exists(varPath(&pb, name))) continue;
-        out[m] = x;
-        m += 1;
-    }
-    if (m == 0 or m == on) return;
-    if (setBootOrder(out[0..m])) log("  removed empty slots from the boot order\n");
 }
 
 /// Remove every other boot entry that points at OUR EFI partition. Some firmware (Acer/Insyde)
@@ -391,6 +375,18 @@ const other_names = [_][]const u8{ "linpus", "ubuntu", "windows", "android", "fe
 
 pub fn isOtherSystemsName(desc: []const u8) bool {
     for (other_names) |o| if (std.ascii.indexOfIgnoreCase(desc, o) != null) return true;
+    return false;
+}
+
+/// Did the firmware make its own entry for our EFI partition?
+pub fn firmwareEntry(esp_guid: gpt.Guid) bool {
+    var nums: [128]u16 = undefined;
+    const n = listEntries(&nums);
+    for (nums[0..n]) |num| {
+        const e = parseEntry(num) orelse continue;
+        const g = e.part_guid orelse continue;
+        if (e.firmware_made and std.mem.eql(u8, &g, &esp_guid)) return true;
+    }
     return false;
 }
 
