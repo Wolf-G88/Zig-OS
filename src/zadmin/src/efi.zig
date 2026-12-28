@@ -258,8 +258,9 @@ pub fn addEntryNamed(desc: []const u8, part_num: u32, esp: gpt.Part, loader: []c
     d[i + 3] = 0;
     i += 4;
     std.mem.writeInt(u16, d[4..6], @intCast(i - fp_start), .little);
-    // Optional data: kernel command line in UTF-16 (the Linux EFI stub reads it).
-    i += utf16(d[i..], options);
+    // Optional data: kernel command line in UTF-16 (the Linux EFI stub reads it). Nothing at all
+    // without one, not even an empty string: that is how efibootmgr's entries look (see tidyEntry).
+    if (options.len > 0) i += utf16(d[i..], options);
 
     var nb: [16]u8 = undefined;
     if (!writeVar(std.fmt.bufPrint(&nb, "Boot{X:0>4}", .{num}) catch return null, d[0..i])) return null;
@@ -277,6 +278,22 @@ pub fn addEntryNamed(desc: []const u8, part_num: u32, esp: gpt.Part, loader: []c
     };
     if (!setBootOrder(out[0..m])) return null;
     return num;
+}
+
+/// V1.0 to V1.4 ended the "Zig OS" entry with an empty string (two zero bytes) after its device
+/// path. An Acer (Insyde firmware) showed a garbled first line in its setup screen with it. That this
+/// is the reason is not proven, but no other tool writes it, so cut it off. Number and order stay.
+pub fn tidyEntry(num: u16) bool {
+    var nb: [16]u8 = undefined;
+    const name = std.fmt.bufPrint(&nb, "Boot{X:0>4}", .{num}) catch return false;
+    var buf: [4096]u8 = undefined;
+    const d = readVar(name, &buf) orelse return false;
+    if (d.len < 8) return false;
+    var end: usize = 6;
+    while (end + 1 < d.len and (d[end] != 0 or d[end + 1] != 0)) end += 2;
+    end += 2 + @as(usize, std.mem.readInt(u16, d[4..6], .little));
+    if (d.len != end + 2 or d[end] != 0 or d[end + 1] != 0) return false;
+    return writeVar(name, d[0..end]);
 }
 
 fn isOurs(num: u16, esp_guid: gpt.Guid) bool {

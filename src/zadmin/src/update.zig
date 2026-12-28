@@ -441,7 +441,10 @@ pub fn main(kernel: []const u8) u8 {
                     _ = linux.rename(espdir ++ "/EFI/BOOT/BOOTX64.NEW", espdir ++ "/EFI/BOOT/BOOTX64.EFI");
             }
             if (ok_k and bios.available() and !bios.install(espdir, fallback)) sys.out("  the start files could not all be updated\n");
-            if (ok_k) if (zig_entry) |num| efi.removeOthersOnEsp(esp.guid, num, &logOut);
+            if (ok_k) if (zig_entry) |num| {
+                _ = efi.tidyEntry(num);
+                efi.removeOthersOnEsp(esp.guid, num, &logOut);
+            };
             linux.sync();
             _ = linux.umount2(espdir, 0);
             sys.out(if (ok_k) "  kernel updated (previous one kept as EFI/ZIGOS/ZIGOS-PREV.EFI)\n" else "  kernel could NOT be updated; the old kernel is still used\n");
