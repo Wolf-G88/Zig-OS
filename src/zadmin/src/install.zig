@@ -19,7 +19,7 @@ const linux = sys.linux;
 const kernel_default = "/usr/lib/zigos/zigos-disk.efi";
 const target = "/mnt/zigos-target";
 const esp_mib = 256;
-const loader_path = "\\EFI\\ZIGOS\\ZIGOS.EFI";
+pub const loader_path = "\\EFI\\ZIGOS\\ZIGOS.EFI";
 
 pub const DiskInfo = struct {
     name: [32]u8,

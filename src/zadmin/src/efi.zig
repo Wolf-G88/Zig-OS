@@ -83,6 +83,12 @@ pub const Entry = struct {
     desc: [64]u8,
     desc_len: usize,
     part_guid: ?gpt.Guid,
+    path: [96]u8 = undefined, // the loader file, "\\EFI\\BOOT\\BOOTX64.EFI"
+    path_len: usize = 0,
+
+    pub fn name(e: *const Entry) []const u8 {
+        return e.desc[0..e.desc_len];
+    }
 };
 
 /// Parse Boot####: description and the partition GUID of its HD() device path node.
@@ -113,6 +119,15 @@ fn parseEntry(num: u16) ?Entry {
         const len = std.mem.readInt(u16, d[i + 2 ..][0..2], .little);
         if (len < 4) break;
         if (t == 4 and st == 1 and len >= 42 and i + 42 <= end and d[i + 41] == 2) e.part_guid = d[i + 24 ..][0..16].*;
+        if (t == 4 and st == 4) {
+            var k = i + 4;
+            while (k + 1 < @min(i + len, end) and e.path_len < e.path.len) : (k += 2) {
+                const c = std.mem.readInt(u16, d[k..][0..2], .little);
+                if (c == 0) break;
+                e.path[e.path_len] = if (c < 128) @intCast(c) else '?';
+                e.path_len += 1;
+            }
+        }
         if (t == 0x7f) break;
         i += len;
     }
@@ -264,16 +279,27 @@ pub fn addEntryNamed(desc: []const u8, part_num: u32, esp: gpt.Part, loader: []c
     return num;
 }
 
-/// The "Zig OS" entry that points at this EFI partition, if there is one.
+fn isOurs(num: u16, esp_guid: gpt.Guid) bool {
+    const e = parseEntry(num) orelse return false;
+    const g = e.part_guid orelse return false;
+    return std.mem.eql(u8, &g, &esp_guid) and std.mem.eql(u8, e.name(), "Zig OS");
+}
+
+/// The "Zig OS" entry that points at this EFI partition, if there is one. shim's fallback can
+/// have added a second: the one this PC was started with wins, then the first in the boot order.
 pub fn findZigEntry(esp_guid: gpt.Guid) ?u16 {
+    if (bootCurrent()) |num| if (isOurs(num, esp_guid)) return num;
     var nums: [128]u16 = undefined;
+    const on = bootOrder(&nums);
+    for (nums[0..on]) |num| if (isOurs(num, esp_guid)) return num;
     const n = listEntries(&nums);
-    for (nums[0..n]) |num| {
-        const e = parseEntry(num) orelse continue;
-        const g = e.part_guid orelse continue;
-        if (std.mem.eql(u8, &g, &esp_guid) and std.mem.eql(u8, e.desc[0..e.desc_len], "Zig OS")) return num;
-    }
+    for (nums[0..n]) |num| if (isOurs(num, esp_guid)) return num;
     return null;
+}
+
+/// Remove extra "Zig OS" entries for our EFI partition, so the name is listed once.
+pub fn removeDuplicates(esp_guid: gpt.Guid, keep: u16, log: *const fn ([]const u8) void) void {
+    removeOnEsp(esp_guid, keep, true, log);
 }
 
 /// Remove every other boot entry that points at OUR EFI partition. Some firmware (Acer/Insyde)
@@ -281,6 +307,10 @@ pub fn findZigEntry(esp_guid: gpt.Guid) ?u16 {
 /// Entries for other disks, network boot and the firmware's own menus have no HD() node on
 /// this partition and are left alone.
 pub fn removeOthersOnEsp(esp_guid: gpt.Guid, keep: u16, log: *const fn ([]const u8) void) void {
+    removeOnEsp(esp_guid, keep, false, log);
+}
+
+fn removeOnEsp(esp_guid: gpt.Guid, keep: u16, only_zig: bool, log: *const fn ([]const u8) void) void {
     var nums: [128]u16 = undefined;
     const n = listEntries(&nums);
     var order: [128]u16 = undefined;
@@ -291,6 +321,7 @@ pub fn removeOthersOnEsp(esp_guid: gpt.Guid, keep: u16, log: *const fn ([]const 
         const e = parseEntry(num) orelse continue;
         const g = e.part_guid orelse continue;
         if (!std.mem.eql(u8, &g, &esp_guid)) continue;
+        if (only_zig and !std.mem.eql(u8, e.name(), "Zig OS")) continue;
         var lb: [128]u8 = undefined;
         log(std.fmt.bufPrint(&lb, "  removing extra boot entry Boot{X:0>4} \"{s}\"\n", .{ num, e.desc[0..e.desc_len] }) catch "");
         var nb: [16]u8 = undefined;
@@ -305,4 +336,73 @@ pub fn removeOthersOnEsp(esp_guid: gpt.Guid, keep: u16, log: *const fn ([]const 
         }
     }
     if (changed) _ = setBootOrder(order[0..on]);
+}
+
+/// Names some firmware (Acer/Insyde) puts on a boot loader it finds by itself. None of them
+/// is ours, so an entry for our EFI partition must not carry one.
+const other_names = [_][]const u8{ "linpus", "ubuntu", "windows", "android", "fedora", "opensuse", "suse", "red hat", "redhat", "debian" };
+
+pub fn isOtherSystemsName(desc: []const u8) bool {
+    for (other_names) |o| if (std.ascii.indexOfIgnoreCase(desc, o) != null) return true;
+    return false;
+}
+
+pub const Wrong = enum {
+    none,
+    /// every wrongly named entry starts EFI/BOOT/grubx64.efi
+    grub_only,
+    loader,
+};
+
+/// Do entries for our EFI partition carry another system's name, and for which file?
+pub fn wrongName(esp_guid: gpt.Guid) Wrong {
+    var nums: [128]u16 = undefined;
+    const n = listEntries(&nums);
+    var r: Wrong = .none;
+    for (nums[0..n]) |num| {
+        const e = parseEntry(num) orelse continue;
+        const g = e.part_guid orelse continue;
+        if (!std.mem.eql(u8, &g, &esp_guid) or !isOtherSystemsName(e.name())) continue;
+        if (!std.ascii.endsWithIgnoreCase(e.path[0..e.path_len], "\\BOOT\\grubx64.efi")) return .loader;
+        r = .grub_only;
+    }
+    return r;
+}
+
+/// The entry this PC was started with.
+pub fn bootCurrent() ?u16 {
+    var buf: [16]u8 = undefined;
+    const d = readVar("BootCurrent", &buf) orelse return null;
+    if (d.len < 2) return null;
+    return std.mem.readInt(u16, d[0..2], .little);
+}
+
+/// Put `num` in front of the other entries for OUR EFI partition (and in the list at all).
+/// Other systems, sticks and network boot keep their places, so an order the person chose in
+/// the BIOS stays. Writes only when something changes.
+pub fn putBeforeOthersOnEsp(esp_guid: gpt.Guid, num: u16) void {
+    var order: [128]u16 = undefined;
+    const on = bootOrder(&order);
+    var out: [129]u16 = undefined;
+    var m: usize = 0;
+    var placed = false;
+    for (order[0..on]) |x| {
+        if (x == num) {
+            if (placed) continue;
+            placed = true;
+        } else if (!placed) {
+            if (parseEntry(x)) |e| if (e.part_guid) |g| if (std.mem.eql(u8, &g, &esp_guid)) {
+                out[m] = num;
+                m += 1;
+                placed = true;
+            };
+        }
+        out[m] = x;
+        m += 1;
+    }
+    if (!placed) {
+        out[m] = num;
+        m += 1;
+    }
+    if (!std.mem.eql(u16, out[0..m], order[0..on])) _ = setBootOrder(out[0..m]);
 }

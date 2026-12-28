@@ -1,5 +1,5 @@
 #!/bin/bash
-# Zig OS Universal V1.1: rebuild the release ISO from the universal-8 ISO (the older build inputs
+# Zig OS Universal (V1.1 and later): rebuild the release ISO from the universal-8 ISO (the older build inputs
 # are gone, so this keeps universal 8's kernel, firmware, Firefox and WebKit images and replaces
 # the Zig programs, adds firmware, icons and boot-critical drivers).
 #
@@ -15,8 +15,8 @@ S=$REPO/src
 V=7.0.0-44-generic
 B=${ZIGOS_BUILD_DIR:-$HOME/zigos-remaster}
 DL=$B/dl
-VERSION=${ZIGOS_VERSION:-Universal V1.1}
-TAG=${ZIGOS_TAG:-v1.1}
+VERSION=${ZIGOS_VERSION:-Universal V1.3}
+TAG=${ZIGOS_TAG:-v1.3}
 rm -rf "$B/iso" "$B/initrd" "$B/usr" "$B/fw" "$B/pkg"; mkdir -p "$B" "$DL" "$(dirname "$OUT")"
 
 echo "== unpack $IN"
@@ -54,6 +54,8 @@ cp "$S/zadmin/zig-out/bin/zadmin" "$US/sbin/zadmin"
 install -m 4755 "$S/zadmin/zig-out/bin/zoo" "$US/bin/zoo"
 # USB sticks: load their drivers at start-up (some PCs never ask for them)
 printf 'modprobe usb_storage\nmodprobe uas\nmodprobe udf\nmodprobe isofs\necho 2000 > /sys/module/block/parameters/events_dfl_poll_msecs\n' > "$R/etc/rc.d/06-usb-storage.sh"
+# memory: the Ubuntu kernel holds back far more free memory than a small laptop needs
+cp "$REPO/build/universal/rc.d/02-memory.sh" "$REPO/build/universal/rc.d/20-boot-entry.sh" "$R/etc/rc.d/"
 # App Store apps: which account each runs as (unlisted = the normal account)
 printf '%s\n' "# Which account an App Store app runs as. One line per app:  APP.ID user   or   APP.ID admin" \
   "# Apps not listed run as your normal account (no admin rights). Give an app admin rights" \
@@ -79,7 +81,9 @@ EOF
 echo "== Ubuntu packages"
 P=$B/pkg; mkdir -p "$P"
 (cd "$DL" && for p in yaru-theme-icon librsvg2-2 librsvg2-common shim-signed linux-firmware-amd-graphics \
-     linux-firmware-qualcomm-wireless linux-firmware-marvell-wireless linux-firmware-misc; do
+     linux-firmware-qualcomm-wireless linux-firmware-marvell-wireless linux-firmware-misc libarchive-tools \
+     bash coreutils sed mawk findutils diffutils psmisc less nano procps curl libcurl4t64 file libmagic1t64 libmagic-mgc libattr1 \
+     grep gzip debianutils; do
    ls ${p}_*.deb >/dev/null 2>&1 || apt-get download -q "$p" 2>&1 | grep -v '^W:' || true
    dpkg-deb -x ${p}_*.deb "$P"
  done)
@@ -88,6 +92,31 @@ rm -rf "$US/share/icons/Yaru"; cp -a "$P/usr/share/icons/Yaru" "$US/share/icons/
 rm -rf "$US/share/icons/Yaru/cursors" "$US/share/icons/Yaru/cursor.theme" "$US/share/icons/Yaru/"*@2x "$US/share/icons/Yaru/256x256"
 gtk-update-icon-cache -q -f -t "$US/share/icons/Yaru"
 [ -d "$US/share/icons/hicolor" ] && gtk-update-icon-cache -q -f -t "$US/share/icons/hicolor" || true
+# archives: tar / unzip in the terminal, "Extract here" in Files (uses the ISO's libarchive)
+cp "$P/usr/bin/bsdtar" "$P/usr/bin/bsdunzip" "$P/usr/bin/bsdcat" "$US/bin/"
+ln -sf bsdtar "$US/bin/tar"; ln -sf bsdunzip "$US/bin/unzip"
+# standard terminal tools (bash, coreutils, grep, sed, awk, find, diff, curl, nano, ...), all of
+# them: install scripts use options zigbox's small versions lack (cp A B DIR, ls -R, ...). In the
+# desktop /usr/bin comes before /bin, so they win there; zigbox stays in /bin for the boot
+for f in "$P"/usr/bin/* "$P"/usr/sbin/*; do
+  n=${f##*/}; d=${f%/*}; d=${d#$P/usr}
+  [ -f "$f" ] && [ ! -L "$f" ] || continue
+  [ -e "$US$d/$n" ] || cp "$f" "$US$d/$n"
+done
+for so in libattr.so.1 libcurl.so.4 libmagic.so.1; do
+  [ -e "$US/lib/x86_64-linux-gnu/$so" ] || cp -L "$P/usr/lib/x86_64-linux-gnu/$so" "$US/lib/x86_64-linux-gnu/$so"
+done
+mkdir -p "$US/lib/file" "$US/share/misc"; cp "$P/usr/lib/file/magic.mgc" "$US/lib/file/"; ln -sf ../../lib/file/magic.mgc "$US/share/misc/magic.mgc"
+[ -e "$US/bin/which" ] || cp "$P/usr/bin/which.debianutils" "$US/bin/which"
+cat > "$R/etc/bash.bashrc" <<'EOF'
+# Zig OS: settings for the Terminal (bash)
+[ -z "$PS1" ] && return
+shopt -s checkwinsize histappend
+PS1='\[\e[1;36m\]zigos\[\e[0m\]:\[\e[1;34m\]\w\[\e[0m\]\$ '
+alias ls='ls --color=auto'
+alias grep='grep --color=auto'
+EOF
+ln -sf mawk "$US/bin/awk"; ln -sf /usr/bin/bash "$B/initrd/bin/bash"
 # SVG support for icons (librsvg + its gdk-pixbuf loader)
 L=usr/lib/x86_64-linux-gnu
 cp -a "$P/$L/librsvg-2.so.2"* "$US/lib/x86_64-linux-gnu/"
@@ -110,9 +139,10 @@ add_fw() { # copy, store uncompressed (squashfs packs it better)
   if [ -L "$F/$rel" ]; then t=$(readlink "$F/$rel"); ln -sfn "${t%.zst}" "$FW/${rel%.zst}"
   else case $rel in *.zst) zstd -dqf "$F/$rel" -o "$FW/${rel%.zst}";; *) cp "$F/$rel" "$FW/$rel";; esac; fi
 }
-# AMD: laptop/desktop GPUs from 2014 on (older ones use radeon); not server, RDNA4 or Radeon VII cards
+# AMD: laptop/desktop GPUs from 2014 on (older ones use radeon); not server, RDNA4, Radeon VII,
+# Vega 56/64, RX 6800/6900 desktop cards or Kaby Lake-G (keeps the ISO under the 500 MiB file limit)
 (cd "$F" && find amdgpu mrvl ath9k_htc htc_7010.fw.zst htc_9271.fw.zst carl9170-1.fw.zst \( -type f -o -type l \) \
-   | grep -vE '^amdgpu/(aldebaran|arcturus|gc_9_4_3|psp_13_0_6|psp_13_0_14|sdma_4_4_2|vcn_4_0_3|cyan_skillfish|gc_12|psp_14|smu_14|sdma_7|vcn_5|dcn_4_0|vega20|navi12|tahiti|pitcairn|verde|oland|hainan|bonaire|hawaii|kaveri|kabini|mullins)' \
+   | grep -vE '^amdgpu/(aldebaran|arcturus|gc_9_4_3|psp_13_0_6|psp_13_0_14|sdma_4_4_2|vcn_4_0_3|cyan_skillfish|gc_12|psp_14|smu_14|sdma_7|vcn_5|dcn_4_0|vega20|vega10|vega12|vegam|sienna_cichlid|navi12|tahiti|pitcairn|verde|oland|hainan|bonaire|hawaii|kaveri|kabini|mullins)' \
    | grep -vE '^mrvl/(cpt|prestera)') | while read -r f; do add_fw "$f"; done
 
 echo "== boot-critical disk drivers in the initramfs"
@@ -129,6 +159,12 @@ add_mod() {
 for m in $want; do add_mod "$m"; done
 depmod -b "$R/usr" "$V"
 
+# library list (/etc/ld.so.cache): install scripts look libraries up with `ldconfig -p`
+ln -sf /usr/sbin/ldconfig "$R/sbin/ldconfig"; ln -sf /usr/sbin/ldconfig.real "$R/sbin/ldconfig.real"
+T=$B/ldroot; rm -rf "$T"; mkdir -p "$T"
+cp -al "$US" "$T/usr"; cp -a "$R/etc" "$T/etc"; ln -s usr/lib "$T/lib"; ln -s usr/lib64 "$T/lib64"
+/sbin/ldconfig -r "$T" 2>/dev/null; cp "$T/etc/ld.so.cache" "$R/etc/"; rm -rf "$T"
+
 echo "== version files"
 BUILD_ID="$(date -u +%Y%m%d%H%M%S)-$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n')"
 echo "Zig OS $VERSION ($(date -u +%F))" > "$R/etc/zigos/version"
@@ -139,11 +175,14 @@ echo "https://api.github.com/repos/Wolf-G88/Zig-OS/releases/latest" > "$R/etc/zi
 echo "$BUILD_ID" > "$R/etc/zigos/build-id"
 echo "$BUILD_ID" > "$B/iso/zigos/build-id"
 
+# debug info stays in the build folders (saves over 1 MB in the ISO)
+strip "$US/bin/zdesk" "$US/bin/zigos-drivers"
+
 echo "== pack"
 # BIOS start: VESA mode for the generic framebuffer when no graphics driver fits (UEFI has GOP)
 grep -q "vga=791" "$B/iso/boot/isolinux/isolinux.cfg" || sed -i "s|^  APPEND |  APPEND vga=791 |" "$B/iso/boot/isolinux/isolinux.cfg"
 rm -f "$B/iso/zigos/usr.sqfs"
-mksquashfs "$US" "$B/iso/zigos/usr.sqfs" -comp zstd -Xcompression-level 19 -b 1M -no-progress -quiet -all-root
+mksquashfs "$US" "$B/iso/zigos/usr.sqfs" -comp zstd -Xcompression-level 22 -b 1M -no-progress -quiet -all-root
 (cd "$R" && find . | LC_ALL=C sort | cpio -o -H newc --quiet -R 0:0) | zstd -q -19 -T0 -f -o "$B/iso/boot/initrd.zst"
 rm -f "$B/efiboot.img"
 mkfs.vfat -C -n ZIGOS "$B/efiboot.img" 8192 >/dev/null

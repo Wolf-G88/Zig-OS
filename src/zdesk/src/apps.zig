@@ -1,9 +1,10 @@
-//! Installed Flathub apps for the "Your apps" panel beside the app menu. Read from the
-//! .desktop files Flatpak exports, each time the menu opens (a few small files).
+//! Installed apps for the "Your apps" panel beside the app menu: Flathub apps, and apps put
+//! there by their own installer (sh install.sh). Read from their .desktop files each time the
+//! menu opens (a few small files).
 const std = @import("std");
 
 pub const max = 16;
-pub const App = struct { id: [128]u8 = undefined, id_len: usize = 0, name: [64]u8 = undefined, name_len: usize = 0 };
+pub const App = struct { id: [128]u8 = undefined, id_len: usize = 0, name: [64]u8 = undefined, name_len: usize = 0, path: [256]u8 = undefined, path_len: usize = 0 };
 pub var list: [64]App = undefined;
 pub var count: usize = 0;
 
@@ -14,10 +15,28 @@ pub fn name(a: *const App) []const u8 {
     return a.name[0..a.name_len];
 }
 
-const dir_path = "/var/lib/flatpak/exports/share/applications";
+/// The .desktop file of an app that came with its own installer; empty for a Flathub app.
+pub fn localPath(a: *const App) []const u8 {
+    return a.path[0..a.path_len];
+}
+
+const flatpak_dir = "/var/lib/flatpak/exports/share/applications";
 
 pub fn scan() void {
     count = 0;
+    scanDir(flatpak_dir, false);
+    scanDir("/usr/local/share/applications", true);
+    var hb: [200]u8 = undefined;
+    const home = std.posix.getenv("HOME") orelse "/root";
+    if (std.fmt.bufPrint(&hb, "{s}/.local/share/applications", .{home})) |d| scanDir(d, true) else |_| {}
+    std.mem.sort(App, list[0..count], {}, struct {
+        fn lt(_: void, x: App, y: App) bool {
+            return std.ascii.lessThanIgnoreCase(x.name[0..x.name_len], y.name[0..y.name_len]);
+        }
+    }.lt);
+}
+
+fn scanDir(dir_path: []const u8, local: bool) void {
     var dir = std.fs.openDirAbsolute(dir_path, .{ .iterate = true }) catch return;
     defer dir.close();
     var it = dir.iterate();
@@ -31,6 +50,7 @@ pub fn scan() void {
         const text = buf[0..n];
         var nm: []const u8 = "";
         var hidden = false;
+        var has_exec = false;
         var in_main = false;
         var lines = std.mem.splitScalar(u8, text, '\n');
         while (lines.next()) |raw| {
@@ -41,9 +61,10 @@ pub fn scan() void {
             }
             if (!in_main) continue;
             if (nm.len == 0 and std.mem.startsWith(u8, line, "Name=")) nm = line[5..];
+            if (std.mem.startsWith(u8, line, "Exec=")) has_exec = true;
             if (std.mem.eql(u8, line, "NoDisplay=true") or std.mem.eql(u8, line, "Hidden=true")) hidden = true;
         }
-        if (hidden or nm.len == 0) continue;
+        if (hidden or nm.len == 0 or (local and !has_exec)) continue;
         const app_id = e.name[0 .. e.name.len - ".desktop".len];
         // the flatpak app id is the file name; extra launchers are "<id>.<something>.desktop"
         var a: App = .{};
@@ -51,14 +72,72 @@ pub fn scan() void {
         @memcpy(a.id[0..a.id_len], app_id[0..a.id_len]);
         a.name_len = @min(nm.len, a.name.len);
         @memcpy(a.name[0..a.name_len], nm[0..a.name_len]);
+        if (local) {
+            // the path goes to the shell in single quotes
+            if (std.mem.indexOfScalar(u8, e.name, '\'') != null) continue;
+            const p = std.fmt.bufPrint(&a.path, "{s}/{s}", .{ dir_path, e.name }) catch continue;
+            a.path_len = p.len;
+        }
         list[count] = a;
         count += 1;
     }
-    std.mem.sort(App, list[0..count], {}, struct {
-        fn lt(_: void, x: App, y: App) bool {
-            return std.ascii.lessThanIgnoreCase(x.name[0..x.name_len], y.name[0..y.name_len]);
+}
+
+/// `zdesk --open-app FILE.desktop`: starts what the file's Exec= says (in Path=, inside a
+/// Terminal window if it asks for one). Only returns when that failed.
+pub fn openDesktopFile(path: []const u8) void {
+    var buf: [16384]u8 = undefined;
+    const f = std.fs.cwd().openFile(path, .{}) catch return;
+    const n = f.readAll(&buf) catch 0;
+    f.close();
+    var exec: []const u8 = "";
+    var dir: []const u8 = "";
+    var terminal = false;
+    var in_main = false;
+    var lines = std.mem.splitScalar(u8, buf[0..n], '\n');
+    while (lines.next()) |raw| {
+        const line = std.mem.trim(u8, raw, " \r");
+        if (line.len > 0 and line[0] == '[') in_main = std.mem.eql(u8, line, "[Desktop Entry]");
+        if (!in_main) continue;
+        if (exec.len == 0 and std.mem.startsWith(u8, line, "Exec=")) exec = line[5..];
+        if (dir.len == 0 and std.mem.startsWith(u8, line, "Path=")) dir = line[5..];
+        if (std.mem.eql(u8, line, "Terminal=true")) terminal = true;
+    }
+    var cb: [4096]u8 = undefined;
+    const cmd = expandExec(exec, &cb) orelse return;
+    if (dir.len > 0) std.posix.chdir(dir) catch {};
+    const env: [*:null]const ?[*:0]const u8 = @ptrCast(std.c.environ);
+    if (terminal) {
+        const argv = [_:null]?[*:0]const u8{ "/usr/bin/zterm", "--hold", "-e", "/bin/sh", "-c", cmd.ptr };
+        std.posix.execveZ("/usr/bin/zterm", &argv, env) catch {};
+    } else {
+        const argv = [_:null]?[*:0]const u8{ "/bin/sh", "-c", cmd.ptr };
+        std.posix.execveZ("/bin/sh", &argv, env) catch {};
+    }
+}
+
+/// Exec= without its field codes (%U, %f, ...); "%%" is a plain percent sign.
+fn expandExec(exec: []const u8, out: []u8) ?[:0]const u8 {
+    var w: usize = 0;
+    var k: usize = 0;
+    while (k < exec.len) : (k += 1) {
+        if (exec[k] == '%') {
+            k += 1;
+            if (k >= exec.len or exec[k] != '%') continue;
         }
-    }.lt);
+        if (w + 1 >= out.len) return null;
+        out[w] = exec[k];
+        w += 1;
+    }
+    if (w == 0) return null;
+    out[w] = 0;
+    return out[0..w :0];
+}
+
+test "field codes are dropped" {
+    var b: [64]u8 = undefined;
+    try std.testing.expectEqualStrings("\"/opt/a b/run\"  --x 5%", expandExec("\"/opt/a b/run\" %U --x 5%%", &b).?);
+    try std.testing.expect(expandExec("", &b) == null);
 }
 
 /// Flatpak's app id for a desktop file name (strip a trailing launcher suffix only if

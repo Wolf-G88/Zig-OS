@@ -249,6 +249,8 @@ fn listParts(parts: []Part) usize {
         const kind = externalKind(e.name) orelse continue;
         if (boot.has(e.name)) continue; // the stick Zig OS runs from
         var pb: [256]u8 = undefined;
+        // the kernel only re-reads a DVD drive's disc size when someone opens the drive
+        if (kind == .cd) pokeDisc(e.name);
         const disk_bytes = readU64(std.fmt.bufPrint(&pb, "/sys/block/{s}/size", .{e.name}) catch continue) * 512;
         if (disk_bytes == 0 and kind != .cd) continue; // empty card reader slot (an empty DVD drive stays)
         var mbuf: [64]u8 = undefined;
@@ -637,9 +639,10 @@ fn cmdEject(arg: []const u8) u8 {
 /// Movie DVDs are UDF (with an ISO 9660 copy), data CDs ISO 9660: try both, read-only,
 /// under /media/<disc label> or /media/DVD.
 fn mountDisc(name: []const u8, bytes: u64) u8 {
-    if (bytes == 0) return fail("there is no disc in the drive", .{});
+    _ = bytes; // may be stale (0) until the drive is opened; ask the drive instead
     var devb: [64]u8 = undefined;
     const dev = std.fmt.bufPrint(&devb, "/dev/{s}\x00", .{name}) catch return 1;
+    if (!waitDiscReady(dev[0 .. dev.len - 1])) return fail("there is no disc in the drive", .{});
     const fs = probe(dev[0 .. dev.len - 1]);
     var nb: [80]u8 = undefined;
     const base = if (fs != null and fs.?.label().len > 0) safeName(fs.?.label(), &nb) else "DVD";
@@ -649,9 +652,15 @@ fn mountDisc(name: []const u8, bytes: u64) u8 {
     std.fs.makeDirAbsolute(mp[0 .. mp.len - 1]) catch {};
     const flags: u32 = linux.MS.NOSUID | linux.MS.NODEV | linux.MS.RDONLY;
     var e: linux.E = .NODEV;
-    for ([_][]const u8{ "udf\x00", "iso9660\x00" }) |t| {
-        e = linux.E.init(linux.mount(@ptrCast(dev.ptr), @ptrCast(mp.ptr), @ptrCast(t.ptr), flags, 0));
-        if (e == .SUCCESS) break;
+    // a drive that just closed its tray answers "no medium" until the disc spins up
+    var tries: u32 = 0;
+    while (tries < 15) : (tries += 1) {
+        for ([_][]const u8{ "udf\x00", "iso9660\x00" }) |t| {
+            e = linux.E.init(linux.mount(@ptrCast(dev.ptr), @ptrCast(mp.ptr), @ptrCast(t.ptr), flags, 0));
+            if (e == .SUCCESS) break;
+        }
+        if (e != .NOMEDIUM and e != .AGAIN and e != .IO) break;
+        std.Thread.sleep(std.time.ns_per_s);
     }
     if (e != .SUCCESS) {
         std.fs.deleteDirAbsolute(mp[0 .. mp.len - 1]) catch {};
@@ -668,4 +677,28 @@ fn openTray(name: []const u8) void {
     const f = std.fs.openFileAbsolute(dev, .{ .lock_nonblocking = true }) catch return;
     defer f.close();
     _ = linux.ioctl(f.handle, 0x5309, 0);
+}
+
+/// Wait (up to 30 s) until the drive reports a readable disc (CDROM_DRIVE_STATUS == CDS_DISC_OK).
+/// Opens the drive (which makes the kernel re-read the disc) and waits up to 30 s for the
+/// disc to be readable. False: no disc (empty drive or open tray).
+fn waitDiscReady(dev: []const u8) bool {
+    const fd = std.posix.open(dev, .{ .NONBLOCK = true }, 0) catch return false;
+    defer std.posix.close(fd);
+    var k: u32 = 0;
+    while (k < 30) : (k += 1) {
+        const st = linux.ioctl(fd, 0x5326, 0x7fffffff); // CDROM_DRIVE_STATUS, CDSL_CURRENT
+        if (st == 4 or st == 0) return true; // CDS_DISC_OK (or the drive can't tell: just try)
+        if (st == 1 or st == 2) return false; // CDS_NO_DISC, CDS_TRAY_OPEN
+        std.Thread.sleep(std.time.ns_per_s); // CDS_DRIVE_NOT_READY: still spinning up
+    }
+    return false;
+}
+
+/// Open and close the drive so the kernel notices a newly inserted disc (size in /sys).
+fn pokeDisc(name: []const u8) void {
+    var b: [64]u8 = undefined;
+    const dev = std.fmt.bufPrint(&b, "/dev/{s}", .{name}) catch return;
+    const fd = std.posix.open(dev, .{ .NONBLOCK = true }, 0) catch return;
+    std.posix.close(fd);
 }

@@ -1,7 +1,7 @@
 //! zigos-install --update: replace the system parts of an installed Zig OS with the
 //! ones from this (newer) live USB, keeping the person's files and settings.
 //!
-//! Kept: /home /root /var /opt (except the .sqfs images) /etc/passwd shadow group
+//! Kept: /home /root /var /usr/local /opt (except the .sqfs images) /etc/passwd shadow group
 //! hostname hosts fstab localtime /etc/zigos/* (account, saved Wi-Fi), swap file,
 //! UEFI boot entry.
 //! Replaced: every other top-level system entry (/usr /bin /sbin /lib ...),
@@ -103,10 +103,12 @@ pub fn copyVersion() void {
     sys.mkdirs(target ++ "/etc/zigos", 0o755);
     _ = sys.writeFileAtomic(target ++ "/etc/zigos/version", std.fmt.bufPrint(&b, "{s}\n", .{v}) catch return, 0o644);
     // release tag and update address for online updates (zigos-update)
-    for ([_][]const u8{ "release-tag", "update-url", "edition" }) |nm| {
+    for ([_][]const u8{ "release-tag", "update-url", "edition", "build-date", "build-id", "app-policy" }) |nm| {
         var fb: [512]u8 = undefined;
         var pb: [96]u8 = undefined;
         var tp: [128]u8 = undefined;
+        // the person's own app policy stays; systems from before V1.1 get the default one
+        if (std.mem.eql(u8, nm, "app-policy") and sys.exists(target ++ "/etc/zigos/app-policy")) continue;
         const d = sys.readFile(sys.zfmt(&pb, "/etc/zigos/{s}", .{nm}), &fb) orelse continue;
         _ = sys.writeFileAtomic(std.mem.span(sys.zfmt(&tp, target ++ "/etc/zigos/{s}", .{nm})), d, 0o644);
     }
@@ -282,7 +284,7 @@ pub fn main(kernel: []const u8) u8 {
     for (repl.items, 0..) |nm, k| sys.print("{s}/{s}", .{ if (k > 0) ", " else "", nm });
     sys.out("), /etc/rc.d, system settings files, Firefox/WebKit images, kernel\n");
     sys.print("  Kept:          /home, accounts and passwords (desktop user: {s}), computer name,\n", .{acct.sessionUser(target, &ub) orelse "?"});
-    sys.out("                 saved Wi-Fi, /root, /var, swap file, boot entry\n");
+    sys.out("                 saved Wi-Fi, /root, /var, /usr/local, swap file, boot entry\n");
 
     // Space: new system copy + .sqfs images, plus 10 %.
     var need = copy.Stats{};
@@ -347,6 +349,7 @@ pub fn main(kernel: []const u8) u8 {
     linux.sync();
 
     // ------------------------------------------------------------ swap in
+    var ust: linux.Stat = undefined;
     inst.step("Switching to the new system");
     for (repl.items) |nm| {
         var a: [256]u8 = undefined;
@@ -358,6 +361,13 @@ pub fn main(kernel: []const u8) u8 {
             if (!sys.ok(linux.renameat2(linux.AT.FDCWD, s, linux.AT.FDCWD, t, RENAME_EXCHANGE)))
                 sys.print("  could not swap /{s}\n", .{nm});
         } else _ = linux.rename(s, t);
+    }
+    // Programs people installed themselves (sh install.sh) live in /usr/local. The image has
+    // none, so bring the old one back; if it ever has one, the person's still wins.
+    if (sys.ok(linux.lstat(stage ++ "/sys/usr/local", &ust))) {
+        if (!sys.ok(linux.rename(stage ++ "/sys/usr/local", target ++ "/usr/local")) and
+            !sys.ok(linux.renameat2(linux.AT.FDCWD, stage ++ "/sys/usr/local", linux.AT.FDCWD, target ++ "/usr/local", RENAME_EXCHANGE)))
+            sys.out("  could not keep /usr/local\n");
     }
     // /etc/rc.d as a whole (so removed boot scripts go away), the rest file by file.
     var rcs: linux.Stat = undefined;
@@ -385,6 +395,9 @@ pub fn main(kernel: []const u8) u8 {
             _ = linux.chmod(p, 0o4755);
         }
     }
+    // the new library list does not know the libraries of the person's own programs
+    if (sys.exists(target ++ "/usr/local/lib"))
+        _ = sys.run(&.{ "/usr/sbin/ldconfig.real", "-r", target }, true);
     copyVersion();
     linux.sync();
     sys.out("  system programs and settings updated\n");
@@ -408,14 +421,30 @@ pub fn main(kernel: []const u8) u8 {
             // too); drop extra entries the firmware made for our own EFI partition.
             const bios = @import("bios.zig");
             const efi = @import("efi.zig");
+            const bootentry = @import("bootentry.zig");
             var zig_entry: ?u16 = null;
-            if (bios.available() and efi.available() and efi.mountVars()) zig_entry = efi.findZigEntry(esp.guid);
+            var fallback = true;
+            var grub_copy = true;
+            if (bios.available() and efi.available() and efi.mountVars()) {
+                zig_entry = efi.findZigEntry(esp.guid);
+                // zadmin boot-entry took the backup loader away on this PC: don't bring it back
+                if (zig_entry != null and bootentry.hidesFallback(f.disk.n(), esp.guid)) {
+                    fallback = sys.exists(espdir ++ "/EFI/BOOT/BOOTX64.EFI");
+                    grub_copy = sys.exists(espdir ++ "/EFI/BOOT/grubx64.efi");
+                }
+                // a BIOS reset can wipe the entry
+                if (zig_entry == null and ok_k) {
+                    zig_entry = efi.addEntry(esp.num, esp, inst.loader_path, "");
+                    if (zig_entry != null) sys.out("  \"Zig OS\" boot entry was missing; added again\n");
+                }
+            }
             if (ok_k and !bios.available()) {
                 sys.mkdirs(espdir ++ "/EFI/BOOT", 0o755);
                 if (inst.copyFile(kz, espdir ++ "/EFI/BOOT/BOOTX64.NEW"))
                     _ = linux.rename(espdir ++ "/EFI/BOOT/BOOTX64.NEW", espdir ++ "/EFI/BOOT/BOOTX64.EFI");
             }
-            if (ok_k and bios.available()) _ = bios.install(espdir, true);
+            if (ok_k and bios.available()) _ = bios.install(espdir, fallback);
+            if (!grub_copy) _ = linux.unlink(espdir ++ "/EFI/BOOT/grubx64.efi");
             if (ok_k) if (zig_entry) |num| efi.removeOthersOnEsp(esp.guid, num, &logOut);
             linux.sync();
             _ = linux.umount2(espdir, 0);

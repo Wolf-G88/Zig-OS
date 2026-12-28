@@ -1,6 +1,6 @@
 //! zadmin: Zig OS installer and account tools, one static binary picked by name:
 //!   zigos-install, zlogin-session, passwd, adduser, deluser, users, autologin,
-//!   or `zadmin swapon|hostname-from-file` for boot scripts.
+//!   or `zadmin swapon|hostname-from-file|boot-entry` for boot scripts.
 //! Not setuid: the admin parts must be run as root (via `zoo`).
 const std = @import("std");
 const sys = @import("sys.zig");
@@ -8,6 +8,7 @@ const install = @import("install.zig");
 const session = @import("session.zig");
 const users = @import("users.zig");
 const swap = @import("swap.zig");
+const bootentry = @import("bootentry.zig");
 
 const Tool = struct { name: []const u8, f: *const fn ([]const [*:0]const u8) u8 };
 const tools = [_]Tool{
@@ -22,6 +23,7 @@ const tools = [_]Tool{
     .{ .name = "autologin", .f = users.autologin },
     .{ .name = "swapon", .f = swap.on },
     .{ .name = "hostname-from-file", .f = users.hostnameFromFile },
+    .{ .name = "boot-entry", .f = bootentry.main },
 };
 
 pub fn main() u8 {

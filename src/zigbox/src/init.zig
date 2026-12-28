@@ -20,7 +20,7 @@ const mounts = [_]Mount{
 
 const base_env = [_][*:0]const u8{
     "HOME=/root",
-    "PATH=/bin:/sbin:/usr/bin:/usr/sbin",
+    "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
     "TERM=linux",
     "SHELL=/bin/sh",
     "USER=root",
@@ -161,8 +161,9 @@ fn runScript(path: [*:0]const u8) void {
     const rc = linux.fork();
     if (!sys.ok(rc)) return;
     if (rc == 0) {
-        const argv = [_:null]?[*:0]const u8{ "sh", path };
-        _ = linux.execve("/bin/sh", &argv, envp);
+        // boot scripts always run in zigbox's own shell (bash may not be there yet)
+        const argv = [_:null]?[*:0]const u8{ "zigbox", "sh", path };
+        _ = linux.execve("/bin/zigbox", &argv, envp);
         linux.exit(127);
     }
     var status: u32 = 0;

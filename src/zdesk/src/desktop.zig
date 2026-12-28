@@ -1341,7 +1341,10 @@ const picker = struct {
             var fb: [128]u8 = undefined;
             const fid = apps.flatpakId(a, &fb);
             var rb: [300]u8 = undefined;
-            exec = if (@import("addons.zig").runnerFor(fid, &rb)) |cmd|
+            const local = apps.localPath(a);
+            exec = if (local.len > 0)
+                (std.fmt.bufPrint(&eb, "/usr/bin/zdesk --open-app '{s}'", .{local}) catch return true)
+            else if (@import("addons.zig").runnerFor(fid, &rb)) |cmd|
                 (std.fmt.bufPrint(&eb, "{s}", .{cmd}) catch return true)
             else
                 (std.fmt.bufPrint(&eb, "/usr/bin/zstore --run {s}", .{fid}) catch return true);

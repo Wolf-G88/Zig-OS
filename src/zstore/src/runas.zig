@@ -120,7 +120,9 @@ fn shareSocket(from: [:0]const u8, to: [:0]const u8, uid: u32, gid: u32) void {
         chown(fmtZ("{s}", .{d}).ptr, uid, gid);
     }
     if (linux.link(from.ptr, to.ptr) != 0) return;
-    _ = linux.chmod(from.ptr, 0o666);
+    // admin (owner) and this account's group only, never every user
+    chown(from.ptr, 0, gid);
+    _ = linux.chmod(from.ptr, 0o660);
 }
 
 fn writeFile(path: []const u8, v: []const u8) void {
@@ -150,8 +152,17 @@ pub fn execAsUser(id: []const u8) u8 {
     if (std.posix.getenv("DISPLAY")) |d| if (std.mem.lastIndexOfScalar(u8, d, ':')) |k| {
         const num = d[k + 1 ..];
         const dot = std.mem.indexOfScalar(u8, num, '.') orelse num.len;
-        _ = linux.chmod(fmtZ("/tmp/.X11-unix/X{s}", .{num[0..dot]}).ptr, 0o777);
+        const sock = fmtZ("/tmp/.X11-unix/X{s}", .{num[0..dot]});
+        chown(sock.ptr, 0, p.gid);
+        _ = linux.chmod(sock.ptr, 0o770);
+        allowX(sock, p.name);
     };
+    // DVD/CD drives: this account may read discs (VLC plays DVDs); nobody else
+    for ([_][:0]const u8{ "/dev/sr0", "/dev/sr1", "/dev/sr2" }) |d| {
+        std.fs.accessAbsolute(d, .{}) catch continue;
+        chown(d.ptr, 0, p.gid);
+        _ = linux.chmod(d.ptr, 0o660);
+    }
     // files in the desktop's folders (/root/Videos, ...) can be opened by path; /root itself
     // stays unlistable
     _ = linux.chmod("/root", 0o711);
@@ -170,9 +181,70 @@ pub fn execAsUser(id: []const u8) u8 {
     env.append(alloc, fmtZ("LOGNAME={s}", .{p.name}).ptr) catch {};
     env.append(alloc, fmtZ("XDG_RUNTIME_DIR={s}", .{rt}).ptr) catch {};
     env.append(alloc, "PATH=/usr/local/bin:/usr/bin:/bin") catch {};
+    env.append(alloc, fmtZ("XDG_DATA_DIRS={s}/.local/share/flatpak/exports/share:/var/lib/flatpak/exports/share:/usr/local/share:/usr/share", .{p.home}).ptr) catch {};
     env.append(alloc, null) catch {};
     const idz = fmtZ("{s}", .{id});
     var argv = [_:null]?[*:0]const u8{ "/usr/bin/dbus-run-session", "--", "/usr/bin/flatpak", "run", idz.ptr, null };
     _ = linux.execve(argv[0].?, &argv, @ptrCast(env.items.ptr));
     return 1;
+}
+
+/// Lets the normal account use the desktop's X server (Xwayland), like `xhost +SI:localuser:NAME`.
+/// Without it X11 apps (VLC's window, ...) get "Authorization required". Only this one account
+/// is let in, not every local user. Connecting as admin also starts Xwayland if it is not up yet.
+fn allowX(sock: [:0]const u8, name: []const u8) void {
+    const fd = std.posix.socket(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0) catch return;
+    defer std.posix.close(fd);
+    var addr: linux.sockaddr.un = .{ .family = linux.AF.UNIX, .path = undefined };
+    @memset(&addr.path, 0);
+    if (sock.len >= addr.path.len) return;
+    @memcpy(addr.path[0..sock.len], sock);
+    std.posix.connect(fd, @ptrCast(&addr), @sizeOf(linux.sockaddr.un)) catch return;
+    // a stuck X server must not hang the launch
+    const tv = linux.timeval{ .sec = 10, .usec = 0 };
+    std.posix.setsockopt(fd, linux.SOL.SOCKET, linux.SO.RCVTIMEO, std.mem.asBytes(&tv)) catch {};
+    // connection setup: little-endian, protocol 11.0, no auth
+    const setup = [12]u8{ 'l', 0, 11, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+    _ = std.posix.write(fd, &setup) catch return;
+    var head: [8]u8 = undefined;
+    if (!readAll(fd, &head) or head[0] != 1) return;
+    var rest = std.mem.readInt(u16, head[6..8], .little) * @as(usize, 4);
+    var junk: [4096]u8 = undefined;
+    while (rest > 0) {
+        const n = std.posix.read(fd, junk[0..@min(rest, junk.len)]) catch return;
+        if (n == 0) return;
+        rest -= n;
+    }
+    // ChangeHosts(Insert, ServerInterpreted, "localuser\0NAME"), then GetInputFocus as a round trip
+    var req: [256]u8 = undefined;
+    const alen = 10 + name.len;
+    if (alen > 200) return;
+    const pad = (4 - alen % 4) % 4;
+    const words: u16 = @intCast(2 + (alen + pad) / 4);
+    req[0] = 109;
+    req[1] = 0;
+    std.mem.writeInt(u16, req[2..4], words, .little);
+    req[4] = 5;
+    req[5] = 0;
+    std.mem.writeInt(u16, req[6..8], @intCast(alen), .little);
+    @memcpy(req[8..17], "localuser");
+    req[17] = 0;
+    @memcpy(req[18 .. 18 + name.len], name);
+    @memset(req[8 + alen .. 8 + alen + pad], 0);
+    var len: usize = 8 + alen + pad;
+    req[len..][0..4].* = .{ 43, 0, 1, 0 };
+    len += 4;
+    _ = std.posix.write(fd, req[0..len]) catch return;
+    var reply: [32]u8 = undefined;
+    _ = readAll(fd, &reply);
+}
+
+fn readAll(fd: std.posix.fd_t, buf: []u8) bool {
+    var got: usize = 0;
+    while (got < buf.len) {
+        const n = std.posix.read(fd, buf[got..]) catch return false;
+        if (n == 0) return false;
+        got += n;
+    }
+    return true;
 }

@@ -55,19 +55,20 @@ fn iconFromDesktop(path: []const u8, out: []u8) ?[]const u8 {
     return null;
 }
 
-fn appDirs(buf: *[5][160]u8) [5][]const u8 {
-    var r: [5][]const u8 = undefined;
+fn appDirs(buf: *[6][160]u8) [6][]const u8 {
+    var r: [6][]const u8 = undefined;
     r[0] = "/usr/share/applications";
     r[1] = "/var/lib/flatpak/exports/share/applications";
     r[2] = std.fmt.bufPrint(&buf[2], "{s}/.local/share/flatpak/exports/share/applications", .{home()}) catch "";
     r[3] = std.fmt.bufPrint(&buf[3], "{s}/.local/share/applications", .{home()}) catch "";
     r[4] = "/opt/zigos-games/share/applications";
+    r[5] = "/usr/local/share/applications";
     return r;
 }
 
 /// The icon name (or path) for an app id or flatpak id.
 fn iconName(id: []const u8, out: []u8) []const u8 {
-    var db: [5][160]u8 = undefined;
+    var db: [6][160]u8 = undefined;
     const dirs = appDirs(&db);
     // exact <id>.desktop
     for (dirs) |d| {
@@ -101,10 +102,13 @@ fn findIconFile(name: []const u8, out: []u8) ?[:0]const u8 {
         return std.fmt.bufPrintZ(out, "{s}", .{name}) catch null;
     }
     var rb: [160]u8 = undefined;
+    var lb: [160]u8 = undefined;
     const roots = [_][]const u8{
         "/usr/share/icons",
         "/var/lib/flatpak/exports/share/icons",
         std.fmt.bufPrint(&rb, "{s}/.local/share/flatpak/exports/share/icons", .{home()}) catch "",
+        std.fmt.bufPrint(&lb, "{s}/.local/share/icons", .{home()}) catch "",
+        "/usr/local/share/icons",
     };
     const themes = [_][]const u8{ "Yaru", "hicolor", "Adwaita" };
     const sizes = [_][]const u8{ "scalable", "256x256", "128x128", "96x96", "64x64", "48x48", "512x512", "32x32", "256x256@2x", "48x48@2x" };

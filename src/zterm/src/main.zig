@@ -179,7 +179,8 @@ pub fn main() u8 {
         }
     }
     if (n == 0) {
-        cmd[0] = std.posix.getenv("SHELL") orelse "/bin/sh";
+        // bash when it is there (scripts, loops and everything Linux guides show), else $SHELL
+        cmd[0] = if (std.fs.accessAbsolute("/usr/bin/bash", .{})) |_| "/usr/bin/bash" else |_| std.posix.getenv("SHELL") orelse "/bin/sh";
         n = 1;
     }
 
@@ -198,7 +199,14 @@ pub fn main() u8 {
     var bg: GdkRGBA = undefined;
     _ = gdk_rgba_parse(&fg, "#dcdccc");
     _ = gdk_rgba_parse(&bg, "#1e2128");
-    vte_terminal_set_colors(term, &fg, &bg, null, 0);
+    // VTE's own blue is too dark to read on this background (folders in ls, the prompt)
+    const palette = [16][*:0]const u8{
+        "#2e3440", "#e06c75", "#98c379", "#e5c07b", "#61afef", "#c678dd", "#56b6c2", "#dcdccc",
+        "#6b7383", "#ff7b86", "#b5e08d", "#ffd88a", "#82c4ff", "#dd9cf0", "#7fd6e0", "#ffffff",
+    };
+    var pal: [16]GdkRGBA = undefined;
+    for (palette, &pal) |spec, *p| _ = gdk_rgba_parse(p, spec);
+    vte_terminal_set_colors(term, &fg, &bg, &pal, pal.len);
     _ = g_signal_connect_data(term, "child-exited", cb(onChildExited), null, null, 0);
     _ = g_signal_connect_data(term, "window-title-changed", cb(onTitle), null, null, 0);
     _ = g_signal_connect_data(term, "button-press-event", cb(onButton), null, null, 0);
