@@ -2,13 +2,14 @@
 //!
 //! 1. The "Zig OS" entry lives in the PC, not on the drive, so a BIOS reset or a move to
 //!    another PC loses it. Put it back when it is missing.
-//! 2. Take entries with another system's name off our EFI partition, and empty slots out of the
-//!    boot order. Acer's firmware lists a GRUB in EFI/BOOT/grubx64.efi as "Linpus lite"; Zig OS
-//!    has no file of that name there (see bios.zig), so the name does not come back.
-//! 3. Should a firmware give another name to the backup loader EFI/BOOT/BOOTX64.EFI itself, and
-//!    the storage is soldered in (eMMC), take that file away. The PC then needs its "Zig OS"
-//!    entry to start, so only after a start through that entry, and never on a PC whose clock
-//!    was reset: its battery is empty, and the entry can be lost at any power-off.
+//! 2. Take entries with another system's name off our EFI partition. Acer's firmware lists a GRUB in
+//!    EFI/BOOT/grubx64.efi as "Linpus lite"; Zig OS has no file of that name there (see bios.zig),
+//!    so the name does not come back.
+//! 3. For the backup loader EFI/BOOT/BOOTX64.EFI Acer's firmware makes a second entry, named after
+//!    the storage chip and garbled in its setup screen. An Acer must show only "Zig OS" (Wolf,
+//!    2026-12-28), so with soldered storage (eMMC) that file goes there. The PC then needs its
+//!    "Zig OS" entry to start, so only after a start through that entry, and never on a PC whose
+//!    clock was reset: its battery is empty, and the entry might not last either.
 const std = @import("std");
 const sys = @import("sys.zig");
 const efi = @import("efi.zig");
@@ -18,6 +19,12 @@ const inst = @import("install.zig");
 const linux = sys.linux;
 
 const espdir = "/run/zigos-esp";
+
+fn dmiIsAcer() bool {
+    var b: [64]u8 = undefined;
+    const v = sys.readFile("/sys/class/dmi/id/sys_vendor", &b) orelse return false;
+    return std.ascii.startsWithIgnoreCase(v, "acer");
+}
 
 /// eMMC chips are soldered to the board. SD cards are "SD" here.
 fn soldered(disk: []const u8) bool {
@@ -114,9 +121,9 @@ pub fn main(_: []const [*:0]const u8) u8 {
     efi.putBeforeOthersOnEsp(e.guid, num);
     efi.removeDuplicates(e.guid, num, &log);
     efi.removeOtherNames(e.guid, num, &log);
-    efi.dropEmptySlots(&log);
 
-    if (wrong != .loader or !mayHideFallback(disk) or !clockKept()) return 0;
+    const second = wrong == .loader or (dmiIsAcer() and efi.firmwareEntry(e.guid));
+    if (!second or !mayHideFallback(disk) or !clockKept()) return 0;
     if (efi.bootCurrent() != num) return 0; // not proven to work on this PC yet
 
     sys.mkdirs(espdir, 0o755);
@@ -130,6 +137,7 @@ pub fn main(_: []const [*:0]const u8) u8 {
     // Only our own copy, and only when what the "Zig OS" entry starts is complete.
     if (!sameFile(loader, espdir ++ "/EFI/ZIGOS/ZIGOS.EFI") or !sys.exists(espdir ++ "/EFI/ZIGOS/grubx64.efi")) return 0;
     bios.removeFallback(espdir);
+    efi.removeOthersOnEsp(e.guid, num, &log);
     sys.out("boot list: backup loader removed, only \"Zig OS\" is left\n");
     return 0;
 }
