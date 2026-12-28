@@ -469,6 +469,15 @@ fn wifiList() u8 {
         var it = std.mem.splitScalar(u8, st, '\n');
         while (it.next()) |l| if (std.mem.startsWith(u8, l, "ssid=")) sys.print("connected\t{s}\n", .{l[5..]});
     }
+    // names with a saved password, so the desktop doesn't ask for it again
+    var ln_buf: [8192]u8 = undefined;
+    var saved = std.mem.splitScalar(u8, w.cmd("LIST_NETWORKS", &ln_buf), '\n');
+    _ = saved.next();
+    while (saved.next()) |l| {
+        var f = std.mem.splitScalar(u8, l, '\t');
+        _ = f.next() orelse continue;
+        sys.print("saved\t{s}\n", .{f.next() orelse continue});
+    }
     _ = w.cmd("SCAN", &buf);
     // wait for results (the first scan after start can take a few seconds)
     var res: []const u8 = "";
@@ -570,6 +579,34 @@ fn wifiConnect(ssid: []const u8, pass: ?[]const u8) u8 {
     return 1;
 }
 
+/// Join a network whose password is already saved. 1 = not saved or could not join.
+fn wifiJoin(ssid: []const u8) u8 {
+    var w = Wpa.open() orelse return 1;
+    defer w.close();
+    var ids: [32]u32 = undefined;
+    if (findSaved(&w, ssid, &ids) == 0) return 1;
+    var buf: [4096]u8 = undefined;
+    var cb: [64]u8 = undefined;
+    _ = w.cmd(std.fmt.bufPrint(&cb, "SELECT_NETWORK {d}", .{ids[0]}) catch return 1, &buf);
+    // SELECT_NETWORK turns the other saved networks off; turn them on again whatever happens
+    defer _ = w.cmd("ENABLE_NETWORK all", &buf);
+    var i: usize = 0;
+    while (i < 40) : (i += 1) {
+        sys.sleepMs(500);
+        if (joinedTo(&w, ssid)) return if (dhcpIface(wifi_if)) 0 else 2;
+    }
+    return 1;
+}
+
+fn joinedTo(w: *Wpa, ssid: []const u8) bool {
+    var buf: [2048]u8 = undefined;
+    const st = w.cmd("STATUS", &buf);
+    if (std.mem.indexOf(u8, st, "wpa_state=COMPLETED") == null) return false;
+    var it = std.mem.splitScalar(u8, st, '\n');
+    while (it.next()) |l| if (std.mem.startsWith(u8, l, "ssid=")) return std.mem.eql(u8, l[5..], ssid);
+    return false;
+}
+
 fn wifiStatus() u8 {
     var w = Wpa.open() orelse return 1;
     defer w.close();
@@ -602,19 +639,18 @@ pub fn wifi(args: Args) u8 {
         sys.print("wifi: forgot {s}\n", .{s(args[2])});
         return 0;
     }
+    if (std.mem.eql(u8, sub, "join") and args.len >= 3) return wifiJoin(s(args[2]));
     if (std.mem.eql(u8, sub, "connect") and args.len >= 3)
         return wifiConnect(s(args[2]), if (args.len >= 4) s(args[3]) else null);
     sys.err("usage: wifi scan | wifi connect NAME [PASSWORD] | wifi status | wifi disconnect\n" ++
-        "       wifi saved | wifi forget NAME | wifi auto (join a saved network, used at boot)\n" ++
+        "       wifi saved | wifi join NAME (saved) | wifi forget NAME | wifi auto (join a saved network, used at boot)\n" ++
         "       put names or passwords with spaces in quotes: wifi connect \"My Home\" \"pass word\"\n");
     return 1;
 }
 
-/// Remove saved networks with this name (before re-adding it, or `wifi forget`).
-fn forgetIn(w: *Wpa, ssid: []const u8) void {
+/// The saved networks with this name.
+fn findSaved(w: *Wpa, ssid: []const u8, ids: *[32]u32) usize {
     var buf: [8192]u8 = undefined;
-    var cb: [64]u8 = undefined;
-    var ids: [32]u32 = undefined;
     var n: usize = 0;
     var lines = std.mem.splitScalar(u8, w.cmd("LIST_NETWORKS", &buf), '\n');
     _ = lines.next();
@@ -627,6 +663,15 @@ fn forgetIn(w: *Wpa, ssid: []const u8) void {
             n += 1;
         }
     }
+    return n;
+}
+
+/// Remove saved networks with this name (before re-adding it, or `wifi forget`).
+fn forgetIn(w: *Wpa, ssid: []const u8) void {
+    var buf: [256]u8 = undefined;
+    var cb: [64]u8 = undefined;
+    var ids: [32]u32 = undefined;
+    const n = findSaved(w, ssid, &ids);
     for (ids[0..n]) |id| _ = w.cmd(std.fmt.bufPrint(&cb, "REMOVE_NETWORK {d}", .{id}) catch continue, &buf);
 }
 
@@ -657,16 +702,22 @@ fn wifiSaved() u8 {
 }
 
 /// Boot: start wpa_supplicant with the saved networks, wait for a join, get an address.
+/// Runs in the background. The Wi-Fi driver can still be loading (its firmware takes seconds
+/// on some PCs, longest on the first start after an update), so wait for it to show up.
 fn wifiAuto() u8 {
     var st: linux.Stat = undefined;
-    if (!sys.ok(linux.stat("/sys/class/net/" ++ wifi_if, &st))) return 0;
+    var i: usize = 0;
+    while (!sys.ok(linux.stat("/sys/class/net/" ++ wifi_if, &st))) : (i += 1) {
+        if (i == 240) return 0; // two minutes: no Wi-Fi in this PC
+        sys.sleepMs(500);
+    }
     _ = setUpByName(wifi_if);
     var w = Wpa.open() orelse return 1;
     defer w.close();
     if (savedCount(&w) == 0) return 0;
     var buf: [4096]u8 = undefined;
-    var i: usize = 0;
-    while (i < 60) : (i += 1) {
+    i = 0;
+    while (i < 360) : (i += 1) { // a router that is still starting up can take minutes too
         sys.sleepMs(500);
         if (std.mem.indexOf(u8, w.cmd("STATUS", &buf), "wpa_state=COMPLETED") != null)
             return if (dhcpIface(wifi_if)) 0 else 2; // 2 = joined, but no address from the router

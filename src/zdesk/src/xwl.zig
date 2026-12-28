@@ -46,6 +46,12 @@ var views: [64]?*XView = [_]?*XView{null} ** 64;
 pub var grab: ?*XView = null;
 var grab_off: [2]f64 = .{ 0, 0 };
 
+/// Is this Xwayland itself, which stands in for every X app?
+pub fn isServer(client: *c.struct_wl_client) bool {
+    const x = xwl orelse return false;
+    return x.server != null and x.server.*.client == client;
+}
+
 pub const bar_h: i32 = 32;
 const btn_w: i32 = 44;
 

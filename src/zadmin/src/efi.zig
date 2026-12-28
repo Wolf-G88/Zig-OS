@@ -299,7 +299,31 @@ pub fn findZigEntry(esp_guid: gpt.Guid) ?u16 {
 
 /// Remove extra "Zig OS" entries for our EFI partition, so the name is listed once.
 pub fn removeDuplicates(esp_guid: gpt.Guid, keep: u16, log: *const fn ([]const u8) void) void {
-    removeOnEsp(esp_guid, keep, true, log);
+    removeOnEsp(esp_guid, keep, .zig, log);
+}
+
+/// Remove entries for our EFI partition that carry another system's name.
+pub fn removeOtherNames(esp_guid: gpt.Guid, keep: u16, log: *const fn ([]const u8) void) void {
+    removeOnEsp(esp_guid, keep, .other_names, log);
+}
+
+/// Take numbers without an entry behind them out of the boot order. Acer's setup screen shows
+/// each one as "null string".
+pub fn dropEmptySlots(log: *const fn ([]const u8) void) void {
+    var order: [128]u16 = undefined;
+    const on = bootOrder(&order);
+    var out: [128]u16 = undefined;
+    var m: usize = 0;
+    for (order[0..on]) |x| {
+        var nb: [16]u8 = undefined;
+        var pb: [160]u8 = undefined;
+        const name = std.fmt.bufPrint(&nb, "Boot{X:0>4}", .{x}) catch return;
+        if (!sys.exists(varPath(&pb, name))) continue;
+        out[m] = x;
+        m += 1;
+    }
+    if (m == 0 or m == on) return;
+    if (setBootOrder(out[0..m])) log("  removed empty slots from the boot order\n");
 }
 
 /// Remove every other boot entry that points at OUR EFI partition. Some firmware (Acer/Insyde)
@@ -307,10 +331,12 @@ pub fn removeDuplicates(esp_guid: gpt.Guid, keep: u16, log: *const fn ([]const u
 /// Entries for other disks, network boot and the firmware's own menus have no HD() node on
 /// this partition and are left alone.
 pub fn removeOthersOnEsp(esp_guid: gpt.Guid, keep: u16, log: *const fn ([]const u8) void) void {
-    removeOnEsp(esp_guid, keep, false, log);
+    removeOnEsp(esp_guid, keep, .all, log);
 }
 
-fn removeOnEsp(esp_guid: gpt.Guid, keep: u16, only_zig: bool, log: *const fn ([]const u8) void) void {
+const Which = enum { all, zig, other_names };
+
+fn removeOnEsp(esp_guid: gpt.Guid, keep: u16, which: Which, log: *const fn ([]const u8) void) void {
     var nums: [128]u16 = undefined;
     const n = listEntries(&nums);
     var order: [128]u16 = undefined;
@@ -321,7 +347,11 @@ fn removeOnEsp(esp_guid: gpt.Guid, keep: u16, only_zig: bool, log: *const fn ([]
         const e = parseEntry(num) orelse continue;
         const g = e.part_guid orelse continue;
         if (!std.mem.eql(u8, &g, &esp_guid)) continue;
-        if (only_zig and !std.mem.eql(u8, e.name(), "Zig OS")) continue;
+        switch (which) {
+            .all => {},
+            .zig => if (!std.mem.eql(u8, e.name(), "Zig OS")) continue,
+            .other_names => if (!isOtherSystemsName(e.name())) continue,
+        }
         var lb: [128]u8 = undefined;
         log(std.fmt.bufPrint(&lb, "  removing extra boot entry Boot{X:0>4} \"{s}\"\n", .{ num, e.desc[0..e.desc_len] }) catch "");
         var nb: [16]u8 = undefined;
