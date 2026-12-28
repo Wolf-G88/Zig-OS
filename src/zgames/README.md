@@ -32,7 +32,6 @@ cd src/zgames/store && zig build --release=safe && zig build test
   its `/run/user/UID`), Xwayland's socket, and its own D-Bus session.
 - Test hooks: `ZGAMES_CATALOG`, `ZGAMES_REPO_URL`, `ZGAMES_GPU`, `ZGAMES_ART`, `ZGAMES_CA`,
   `ZGAMES_TEST=1` (clicks through every tab, PNGs to `ZGAMES_TEST_DIR`).
-  `store/scripts/mkgames.py` builds a local stand-in Flathub with every catalog app.
 
 ## How the add-on hooks into the desktop
 

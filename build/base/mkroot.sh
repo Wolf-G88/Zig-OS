@@ -37,9 +37,10 @@ cp "$ROOT/out/zdesk" "$R/usr/bin/zdesk"
 cp "$ROOT/zdesk/assets/wallpaper.bgra" "$R/usr/share/zigos/"
 # Wolf's desktop icon art, if present: art/icons/{computer,trash-empty,trash-full}.png -> 64x64 BGRA
 mkdir -p "$R/usr/share/zigos/icons"
+(cd "$ROOT/universal/tools" && zig build --release=safe)
 for png in /mnt/project-files/zig-os/art/icons/*.png; do
   [ -f "$png" ] || continue
-  python3 -I -c 'import sys; from PIL import Image; im=Image.open(sys.argv[1]).convert("RGBA").resize((64,64), Image.LANCZOS); r,g,b,a=im.split(); open(sys.argv[2],"wb").write(Image.merge("RGBA",(b,g,r,a)).tobytes())' "$png" "$R/usr/share/zigos/icons/$(basename "$png" .png).bgra"
+  "$ROOT/universal/tools/zig-out/bin/zbuild" icon "$png" "$R/usr/share/zigos/icons/$(basename "$png" .png).bgra"
 done
 cp "$ROOT/zdesk/session.sh" "$R/usr/bin/zdesk-session"
 cp "$ROOT/zdesk/inner.sh" "$R/usr/bin/zdesk-inner"
