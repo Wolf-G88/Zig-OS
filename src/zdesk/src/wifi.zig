@@ -12,7 +12,7 @@ const head_h = 48;
 const row = 40;
 const max_rows = 9;
 
-const Net = struct { name: [96]u8 = undefined, len: usize = 0, level: i32 = 0, secure: bool = true };
+const Net = struct { name: [96]u8 = undefined, len: usize = 0, level: i32 = 0, secure: bool = true, saved: bool = false };
 
 const Mode = enum { hidden, scanning, list, password, connecting, done };
 
@@ -30,7 +30,7 @@ var message: []const u8 = "";
 var message_bad = false;
 
 // child process plumbing
-const Job = enum { list, connect, report };
+const Job = enum { list, connect, join, report };
 var job: Job = .list;
 var child_pid: std.posix.pid_t = 0;
 var child_fd: std.posix.fd_t = -1;
@@ -38,6 +38,7 @@ var child_src: ?*c.struct_wl_event_source = null;
 var out_buf: [8192]u8 = undefined;
 var out_len: usize = 0;
 var last_code: u32 = 0;
+var connect_waiting = false; // clicked while a scan was still running: connect when it ends
 var hide_timer: ?*c.struct_wl_event_source = null;
 
 pub fn visible() bool {
@@ -154,6 +155,11 @@ fn onChild(fd: c_int, _: u32, _: ?*anyopaque) callconv(.c) c_int {
     switch (job) {
         .list => parseList(),
         .connect => connectDone(ok),
+        .join => {
+            // the saved password no longer works: ask for it
+            if (!ok and last_code != 2) sel.saved = false;
+            connectDone(ok);
+        },
         .report => {
             mode = .done;
             title = "Report";
@@ -164,6 +170,10 @@ fn onChild(fd: c_int, _: u32, _: ?*anyopaque) callconv(.c) c_int {
             _ = c.wl_event_source_timer_update(hide_timer, 4000);
         },
     }
+    if (connect_waiting) {
+        connect_waiting = false;
+        if (mode == .connecting) connectSel();
+    }
     return 0;
 }
 
@@ -171,6 +181,8 @@ fn parseList() void {
     refreshing = false;
     n_nets = 0;
     connected_len = 0;
+    var known: [16][]const u8 = undefined; // names with a saved password (they point into out_buf)
+    var n_known: usize = 0;
     var lines = std.mem.splitScalar(u8, out_buf[0..out_len], '\n');
     while (lines.next()) |l| {
         var f = std.mem.splitScalar(u8, l, '\t');
@@ -181,6 +193,13 @@ fn parseList() void {
             @memcpy(connected[0..connected_len], b[0..connected_len]);
             continue;
         }
+        if (std.mem.eql(u8, a, "saved")) {
+            if (n_known < known.len) {
+                known[n_known] = b;
+                n_known += 1;
+            }
+            continue;
+        }
         const name = f.next() orelse continue;
         if (n_nets == nets.len or name.len == 0) continue;
         var e = &nets[n_nets];
@@ -188,6 +207,10 @@ fn parseList() void {
         @memcpy(e.name[0..e.len], name[0..e.len]);
         e.level = std.fmt.parseInt(i32, a, 10) catch -90;
         e.secure = !std.mem.eql(u8, b, "open");
+        e.saved = false;
+        for (known[0..n_known]) |k| {
+            if (std.mem.eql(u8, k, name)) e.saved = true;
+        }
         n_nets += 1;
     }
     for (nets[0..n_nets], 0..) |e, k| {
@@ -219,7 +242,7 @@ fn connectDone(ok: bool) void {
         if (hide_timer == null) hide_timer = c.wl_event_loop_add_timer(c.wl_display_get_event_loop(m.S.display), onHide, null);
         _ = c.wl_event_source_timer_update(hide_timer, 1500);
     } else {
-        mode = if (sel.secure) .password else .list;
+        mode = if (sel.secure and !sel.saved) .password else .list;
         message = if (last_code == 2) "Joined, but the router gave no address." else if (sel.secure) "Wrong password? Please try again." else "Could not connect to this network.";
         message_bad = true;
         draw();
@@ -236,7 +259,11 @@ fn connectSel() void {
     message = "";
     message_bad = false;
     const name = sel.name[0..sel.len];
-    if (sel.secure) {
+    if (child_src != null) {
+        connect_waiting = true;
+    } else if (sel.saved) {
+        startJob(.join, &.{ "wifi", "join", name });
+    } else if (sel.secure) {
         startJob(.connect, &.{ "wifi", "connect", name, pass[0..pass_len] });
     } else {
         startJob(.connect, &.{ "wifi", "connect", name });
@@ -374,7 +401,7 @@ pub fn click(x: f64, y: f64) bool {
             if (i >= listRows()) return true;
             sel = nets[i];
             message = "";
-            if (sel.secure) {
+            if (sel.secure and !sel.saved) {
                 mode = .password;
                 pass_len = 0;
                 show_pass = false;
