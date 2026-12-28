@@ -73,6 +73,8 @@ theme, SVG icon support, the Den apps, extra firmware (AMD graphics, Atheros USB
 Wi-Fi), disk drivers for the start-up image (Intel VMD/RST, UFS, RAID/VM
 controllers) and shim's fallback loader, writes the version files and packs
 the ISO plus its `.sha256`. `ZIGOS_TAG` must be the tag the release will get.
+The graphics drivers come from `mesa.sh` (needs `deb-src` lines and `apt-get build-dep mesa`, about
+10 minutes, once); set `ZIGOS_MESA` to a file it built earlier to skip that.
 
 ## Building the ISO from scratch (universal 1-8)
 
