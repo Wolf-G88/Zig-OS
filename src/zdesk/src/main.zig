@@ -4,6 +4,7 @@
 //! drop-down, an app menu, and a right-click desktop menu.
 const std = @import("std");
 const xwl = @import("xwl.zig");
+const clipboard = @import("clipboard.zig");
 const apps = @import("apps.zig");
 const addons = @import("addons.zig");
 pub const c = @import("c.zig").c;
@@ -198,7 +199,6 @@ pub const S = struct {
     pub var cursor_frame: c.struct_wl_listener = undefined;
     pub var new_input: c.struct_wl_listener = undefined;
     pub var request_cursor: c.struct_wl_listener = undefined;
-    pub var request_set_selection: c.struct_wl_listener = undefined;
     pub var new_decoration: c.struct_wl_listener = undefined;
     pub var clock_timer: ?*c.struct_wl_event_source = null;
     pub var views: [64]?*View = [_]?*View{null} ** 64;
@@ -2121,10 +2121,6 @@ fn requestCursor(_: [*c]c.struct_wl_listener, data: ?*anyopaque) callconv(.c) vo
     if (S.seat.pointer_state.focused_client == ev.seat_client)
         c.wlr_cursor_set_surface(S.cursor, ev.surface, ev.hotspot_x, ev.hotspot_y);
 }
-fn requestSetSelection(_: [*c]c.struct_wl_listener, data: ?*anyopaque) callconv(.c) void {
-    const ev: *c.struct_wlr_seat_request_set_selection_event = @ptrCast(@alignCast(data));
-    c.wlr_seat_set_selection(S.seat, ev.source, ev.serial);
-}
 
 // Ask apps to draw their own title bars (GTK, Firefox and foot all do).
 fn newDecoration(_: [*c]c.struct_wl_listener, data: ?*anyopaque) callconv(.c) void {
@@ -2318,7 +2314,7 @@ pub fn main() !void {
     listen(&S.backend.events.new_input, &S.new_input, newInput);
     S.seat = c.wlr_seat_create(S.display, "seat0") orelse return error.NoSeat;
     listen(&S.seat.events.request_set_cursor, &S.request_cursor, requestCursor);
-    listen(&S.seat.events.request_set_selection, &S.request_set_selection, requestSetSelection);
+    clipboard.init();
     xwl.init(S.display, compositor);
 
     const sock = c.wl_display_add_socket_auto(S.display) orelse return error.NoSocket;

@@ -41,11 +41,10 @@ An installed drive starts on other computers too (BIOS or UEFI). On a UEFI
 computer, Zig OS adds its own "Zig OS" boot entry the first time it starts
 there. Drivers are picked for the new hardware at every start.
 
-**Acer laptops with built-in (eMMC) storage:** Acer's firmware lists the standard
-backup boot file under another system's name ("Linpus Lite"). On those laptops Zig OS
-removes that file after its first normal start, so only "Zig OS" is listed. If the
-BIOS is ever reset and the laptop then says there is nothing to start, start it from
-the Zig OS stick and run **Repair or update Zig OS**; your files stay.
+**After a BIOS reset** (or an empty BIOS battery) the "Zig OS" entry can be gone. The
+drive still starts by itself through its backup boot file, and Zig OS puts the entry back.
+Some Acer laptops used to list that backup under another system's name ("Linpus Lite");
+since V1.4 it has a name Acer's firmware does not label. An update cleans up the old entry.
 
 ## When something goes wrong
 

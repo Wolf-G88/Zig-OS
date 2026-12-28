@@ -43,5 +43,6 @@ pub const c = @cImport({
     @cInclude("drm_fourcc.h");
     @cInclude("time.h");
     @cInclude("stdlib.h");
+    @cInclude("string.h");
     @cInclude("unistd.h");
 });

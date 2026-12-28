@@ -2,12 +2,13 @@
 //!
 //! 1. The "Zig OS" entry lives in the PC, not on the drive, so a BIOS reset or a move to
 //!    another PC loses it. Put it back when it is missing.
-//! 2. Acer's firmware lists the standard backup loader (EFI/BOOT/BOOTX64.EFI) as "Linpus
-//!    Lite", another system's name. Where that happens and the storage is soldered in (eMMC),
-//!    take that file away once this PC has started through its "Zig OS" entry. The file is
-//!    only needed by a PC without the entry: a drive that can move always keeps it.
-//!    If the firmware's entry says it is the GRUB copy in EFI/BOOT that gets the name, only that
-//!    goes: shim then uses fbx64.efi, which starts EFI/ZIGOS, so a BIOS reset still starts.
+//! 2. Take entries with another system's name off our EFI partition, and empty slots out of the
+//!    boot order. Acer's firmware lists a GRUB in EFI/BOOT/grubx64.efi as "Linpus lite"; Zig OS
+//!    has no file of that name there (see bios.zig), so the name does not come back.
+//! 3. Should a firmware give another name to the backup loader EFI/BOOT/BOOTX64.EFI itself, and
+//!    the storage is soldered in (eMMC), take that file away. The PC then needs its "Zig OS"
+//!    entry to start, so only after a start through that entry, and never on a PC whose clock
+//!    was reset: its battery is empty, and the entry can be lost at any power-off.
 const std = @import("std");
 const sys = @import("sys.zig");
 const efi = @import("efi.zig");
@@ -18,12 +19,6 @@ const linux = sys.linux;
 
 const espdir = "/run/zigos-esp";
 
-fn dmiIsAcer() bool {
-    var b: [64]u8 = undefined;
-    const v = sys.readFile("/sys/class/dmi/id/sys_vendor", &b) orelse return false;
-    return std.ascii.startsWithIgnoreCase(v, "acer");
-}
-
 /// eMMC chips are soldered to the board. SD cards are "SD" here.
 fn soldered(disk: []const u8) bool {
     var pb: [96]u8 = undefined;
@@ -32,9 +27,19 @@ fn soldered(disk: []const u8) bool {
     return std.mem.startsWith(u8, t, "MMC");
 }
 
-/// Should this PC's drive go without the backup loader?
-pub fn hidesFallback(disk: []const u8, esp_guid: gpt.Guid) bool {
-    return soldered(disk) and (dmiIsAcer() or efi.wrongName(esp_guid) != .none);
+/// Can this PC's drive go without the backup loader? A drive that can move always keeps it.
+pub fn mayHideFallback(disk: []const u8) bool {
+    return soldered(disk);
+}
+
+/// Did the PC's clock keep running while it was off? An empty battery puts it years back.
+fn clockKept() bool {
+    var cb: [32]u8 = undefined;
+    var bb: [32]u8 = undefined;
+    const now = sys.readFile("/sys/class/rtc/rtc0/date", &cb) orelse return false;
+    const built = sys.readFile("/etc/zigos/build-date", &bb) orelse return false;
+    if (now.len < 10 or built.len < 10) return false;
+    return std.mem.order(u8, now[0..10], built[0..10]) != .lt; // both YYYY-MM-DD
 }
 
 /// The disk "/" is on ("mmcblk0", "sda", "nvme0n1"); null on the live stick and USB drives.
@@ -96,16 +101,21 @@ pub fn main(_: []const [*:0]const u8) u8 {
     const e = esp orelse return 0;
     if (!ours or !efi.mountVars()) return 0;
 
-    const num = efi.findZigEntry(e.guid) orelse {
-        const added = efi.addEntry(e.num, e, inst.loader_path, "");
-        sys.out(if (added != null) "boot list: \"Zig OS\" was missing, added again\n" else "boot list: could not add \"Zig OS\"\n");
-        // The backup loader stays until a start through the new entry has worked.
-        return if (added != null) 0 else 1;
+    const wrong = efi.wrongName(e.guid);
+    const num = efi.findZigEntry(e.guid) orelse blk: {
+        const added = efi.addEntry(e.num, e, inst.loader_path, "") orelse {
+            sys.out("boot list: could not add \"Zig OS\"\n");
+            return 1;
+        };
+        sys.out("boot list: \"Zig OS\" was missing, added again\n");
+        break :blk added;
     };
     efi.putBeforeOthersOnEsp(e.guid, num);
     efi.removeDuplicates(e.guid, num, &log);
+    efi.removeOtherNames(e.guid, num, &log);
+    efi.dropEmptySlots(&log);
 
-    if (!hidesFallback(disk, e.guid)) return 0;
+    if (wrong != .loader or !mayHideFallback(disk) or !clockKept()) return 0;
     if (efi.bootCurrent() != num) return 0; // not proven to work on this PC yet
 
     sys.mkdirs(espdir, 0o755);
@@ -116,22 +126,9 @@ pub fn main(_: []const [*:0]const u8) u8 {
         _ = linux.umount2(espdir, 0);
     }
     const loader = espdir ++ "/EFI/BOOT/BOOTX64.EFI";
-    const grub = espdir ++ "/EFI/BOOT/grubx64.efi";
-    if (sys.exists(loader)) {
-        // Only our own copy, and only when what the "Zig OS" entry starts is complete.
-        if (!sameFile(loader, espdir ++ "/EFI/ZIGOS/ZIGOS.EFI")) return 0;
-        const have_grub = sys.exists(grub);
-        if (have_grub and !sameFile(grub, espdir ++ "/EFI/ZIGOS/grubx64.efi")) return 0;
-        const wrong = efi.wrongName(e.guid);
-        if (!have_grub and wrong == .none) return 0; // taking GRUB away was enough
-        if (have_grub and wrong == .grub_only and sys.exists(espdir ++ "/EFI/BOOT/fbx64.efi")) {
-            _ = linux.unlink(grub);
-            sys.out("boot list: extra GRUB copy removed\n");
-        } else {
-            bios.removeFallback(espdir);
-            sys.out("boot list: backup loader removed, only \"Zig OS\" is left\n");
-        }
-    }
-    efi.removeOthersOnEsp(e.guid, num, &log);
+    // Only our own copy, and only when what the "Zig OS" entry starts is complete.
+    if (!sameFile(loader, espdir ++ "/EFI/ZIGOS/ZIGOS.EFI") or !sys.exists(espdir ++ "/EFI/ZIGOS/grubx64.efi")) return 0;
+    bios.removeFallback(espdir);
+    sys.out("boot list: backup loader removed, only \"Zig OS\" is left\n");
     return 0;
 }
