@@ -8,8 +8,8 @@
 //! 3. For the backup loader EFI/BOOT/BOOTX64.EFI Acer's firmware makes a second entry, named after
 //!    the storage chip and garbled in its setup screen. An Acer must show only "Zig OS" (Wolf,
 //!    2026-12-28), so with soldered storage (eMMC) that file goes there. The PC then needs its
-//!    "Zig OS" entry to start, so only after a start through that entry, and never on a PC whose
-//!    clock was reset: its battery is empty, and the entry might not last either.
+//!    "Zig OS" entry to start, so only after a start through that entry. If a BIOS reset loses the entry,
+//!    "Repair or update" from the stick brings both back (Wolf chose this, dead battery or not).
 const std = @import("std");
 const sys = @import("sys.zig");
 const efi = @import("efi.zig");
@@ -37,16 +37,6 @@ fn soldered(disk: []const u8) bool {
 /// Can this PC's drive go without the backup loader? A drive that can move always keeps it.
 pub fn mayHideFallback(disk: []const u8) bool {
     return soldered(disk);
-}
-
-/// Did the PC's clock keep running while it was off? An empty battery puts it years back.
-fn clockKept() bool {
-    var cb: [32]u8 = undefined;
-    var bb: [32]u8 = undefined;
-    const now = sys.readFile("/sys/class/rtc/rtc0/date", &cb) orelse return false;
-    const built = sys.readFile("/etc/zigos/build-date", &bb) orelse return false;
-    if (now.len < 10 or built.len < 10) return false;
-    return std.mem.order(u8, now[0..10], built[0..10]) != .lt; // both YYYY-MM-DD
 }
 
 /// The disk "/" is on ("mmcblk0", "sda", "nvme0n1"); null on the live stick and USB drives.
@@ -123,7 +113,7 @@ pub fn main(_: []const [*:0]const u8) u8 {
     efi.removeOtherNames(e.guid, num, &log);
 
     const second = wrong == .loader or (dmiIsAcer() and efi.firmwareEntry(e.guid));
-    if (!second or !mayHideFallback(disk) or !clockKept()) return 0;
+    if (!second or !mayHideFallback(disk)) return 0;
     if (efi.bootCurrent() != num) return 0; // not proven to work on this PC yet
 
     sys.mkdirs(espdir, 0o755);
