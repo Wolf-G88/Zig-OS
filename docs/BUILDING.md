@@ -61,7 +61,7 @@ The original build inputs below were lost, so releases from V1.1 on are made by
 rebuilding the universal-8 ISO with the current programs:
 
 ```sh
-ZIGOS_TAG=v1.3 ZIGOS_VERSION="Universal V1.3" build/universal/scripts/remaster.sh zigos-universal-8.iso zigos-universal-v1.3.iso
+ZIGOS_TAG=v1.4 ZIGOS_VERSION="Universal V1.4" build/universal/scripts/remaster.sh zigos-universal-8.iso zigos-universal-v1.4.iso
 ```
 
 It builds every Zig program, replaces them in the image, adds the Yaru icon

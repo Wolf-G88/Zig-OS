@@ -14,9 +14,6 @@ pub const initrd = "/run/zigos-media/boot/initrd.zst";
 pub const sdboot = "/usr/lib/zigos/shimx64.efi";
 const grub_efi = "/usr/lib/zigos/grubx64.efi";
 const mm_efi = "/usr/lib/zigos/mmx64.efi";
-/// shim's fallback: started from EFI/BOOT on a PC that has no "Zig OS" entry yet (a drive
-/// moved to another laptop), it reads EFI/ZIGOS/BOOTX64.CSV and adds the "Zig OS" entry.
-const fb_efi = "/usr/lib/zigos/fbx64.efi";
 pub const mbr = "/usr/lib/syslinux/mbr/gptmbr.bin";
 const safe_opts = "nomodeset ZIGOS_SAFE=1";
 const cmdline = "root=PARTLABEL=zigos-root rw quiet loglevel=3 net.ifnames=0 firmware_class.path=/var/lib/zigos/firmware";
@@ -39,8 +36,10 @@ pub fn bootCode(buf: *[440]u8) ?[]const u8 {
 
 /// Copy kernel + initramfs to ESP/zigos and (re)install extlinux. `espdir` is mounted.
 /// `fallback`: also set up EFI/BOOT/BOOTX64.EFI, so the drive starts in a PC that has no
-/// "Zig OS" entry. Acer/Insyde firmware lists that file as "Linpus Lite" (see bootentry.zig)
-/// and GRUB files in EFI/ubuntu as "ubuntu", so no loader goes in EFI/ubuntu.
+/// "Zig OS" entry (moved to another laptop, or after a BIOS reset). `zadmin boot-entry` then
+/// adds the entry. Acer/Insyde firmware lists a GRUB it finds as EFI/BOOT/grubx64.efi as
+/// "Linpus lite" and one in EFI/ubuntu as "ubuntu", so neither place gets one: in EFI/BOOT
+/// GRUB is called fbx64.efi, the other name shim starts there.
 pub fn install(comptime espdir: []const u8, fallback: bool) bool {
     if (!available()) return false;
     sys.mkdirs(espdir ++ "/zigos", 0o755);
@@ -69,34 +68,24 @@ pub fn install(comptime espdir: []const u8, fallback: bool) bool {
         sys.mkdirs(espdir ++ "/EFI/BOOT", 0o755);
         if (!inst.copyFile(sdboot, espdir ++ "/EFI/BOOT/BOOTX64.NEW")) return false;
         _ = std.os.linux.rename(espdir ++ "/EFI/BOOT/BOOTX64.NEW", espdir ++ "/EFI/BOOT/BOOTX64.EFI");
-        if (!inst.copyFile(grub_efi, espdir ++ "/EFI/BOOT/grubx64.efi")) return false;
+        // GRUB must be complete under its new name before the old copy goes
+        if (!inst.copyFile(grub_efi, espdir ++ "/EFI/BOOT/FBX64.NEW")) return false;
+        std.os.linux.sync();
+        if (!sys.ok(std.os.linux.rename(espdir ++ "/EFI/BOOT/FBX64.NEW", espdir ++ "/EFI/BOOT/fbx64.efi"))) return false;
+        std.os.linux.sync();
+        _ = std.os.linux.unlink(espdir ++ "/EFI/BOOT/grubx64.efi");
         _ = inst.copyFile(mm_efi, espdir ++ "/EFI/BOOT/mmx64.efi");
-        if (sys.exists(fb_efi)) _ = inst.copyFile(fb_efi, espdir ++ "/EFI/BOOT/fbx64.efi");
         if (!writeText(espdir ++ "/EFI/BOOT/grub.cfg", gcfg)) return false;
     }
-    // what shim's fallback turns into a boot entry (UCS-2 text): loader, name, options, comment
-    _ = writeUtf16(espdir ++ "/EFI/ZIGOS/BOOTX64.CSV", "ZIGOS.EFI,Zig OS,,This is the boot entry for Zig OS\n");
+    _ = std.os.linux.unlink(espdir ++ "/EFI/ZIGOS/BOOTX64.CSV"); // only shim's own fbx64 used it
     return sys.run(&.{ "/usr/bin/extlinux", "--install", espdir ++ "/syslinux" }, true) == 0;
 }
 
 /// Delete the EFI/BOOT fallback loader (ours: shim, GRUB, MokManager). BOOTX64.EFI goes first:
 /// without it the firmware ignores the rest.
 pub fn removeFallback(comptime espdir: []const u8) void {
-    inline for (.{ "BOOTX64.EFI", "BOOTX64.NEW", "grubx64.efi", "mmx64.efi", "fbx64.efi", "grub.cfg" }) |f| _ = std.os.linux.unlink(espdir ++ "/EFI/BOOT/" ++ f);
+    inline for (.{ "BOOTX64.EFI", "BOOTX64.NEW", "grubx64.efi", "mmx64.efi", "fbx64.efi", "FBX64.NEW", "grub.cfg" }) |f| _ = std.os.linux.unlink(espdir ++ "/EFI/BOOT/" ++ f);
     _ = std.os.linux.rmdir(espdir ++ "/EFI/BOOT");
-}
-
-fn writeUtf16(comptime p: [:0]const u8, text: []const u8) bool {
-    var b: [512]u8 = undefined;
-    b[0] = 0xff;
-    b[1] = 0xfe;
-    var n: usize = 2;
-    for (text) |ch| {
-        b[n] = ch;
-        b[n + 1] = 0;
-        n += 2;
-    }
-    return writeText(p, b[0..n]);
 }
 
 fn writeText(comptime path: [:0]const u8, text: []const u8) bool {

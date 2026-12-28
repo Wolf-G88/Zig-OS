@@ -15,8 +15,8 @@ S=$REPO/src
 V=7.0.0-44-generic
 B=${ZIGOS_BUILD_DIR:-$HOME/zigos-remaster}
 DL=$B/dl
-VERSION=${ZIGOS_VERSION:-Universal V1.3}
-TAG=${ZIGOS_TAG:-v1.3}
+VERSION=${ZIGOS_VERSION:-Universal V1.4}
+TAG=${ZIGOS_TAG:-v1.4}
 rm -rf "$B/iso" "$B/initrd" "$B/usr" "$B/fw" "$B/pkg"; mkdir -p "$B" "$DL" "$(dirname "$OUT")"
 
 echo "== unpack $IN"
@@ -127,8 +127,7 @@ if ! grep -q pixbufloader-svg "$US/$LD/loaders.cache"; then
     "$US/$LD/loaders/libpixbufloader-svg.so" | sed -n '/^"/,$p' | sed "s|$US/|/usr/|" >> "$US/$LD/loaders.cache"
   grep -q '"/usr/lib/x86_64-linux-gnu/gdk-pixbuf-2.0/2.10.0/loaders/libpixbufloader-svg.so"' "$US/$LD/loaders.cache"
 fi
-# shim's fallback loader: re-creates the "Zig OS" boot entry when the disk moves to another PC
-cp "$P/usr/lib/shim/fbx64.efi" "$US/lib/zigos/fbx64.efi"
+rm -f "$US/lib/zigos/fbx64.efi" # V1.1-V1.3; zadmin now puts GRUB under that name in EFI/BOOT
 cmp "$P/usr/lib/shim/shimx64.efi.dualsigned" "$US/lib/zigos/shimx64.efi"
 
 echo "== firmware"
