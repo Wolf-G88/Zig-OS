@@ -4,7 +4,7 @@
 
 - `/etc/zigos/update-url`: `https://api.github.com/repos/Wolf-G88/Zig-OS/releases/latest`
   (GitHub's "latest" skips drafts and pre-releases).
-- `/etc/zigos/release-tag`: the tag this build was made for, for example `v1.1`.
+- `/etc/zigos/release-tag`: the tag this build was made for, for example `v1.2`.
 - `/etc/zigos/build-date`: the day the build was made (YYYY-MM-DD).
 - A release is an update when its `tag_name` differs from `release-tag`
   (names are chosen by hand, so they are not compared by size) **and** it was
