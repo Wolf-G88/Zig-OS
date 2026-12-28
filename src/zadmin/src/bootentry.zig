@@ -110,6 +110,7 @@ pub fn main(_: []const [*:0]const u8) u8 {
         sys.out("boot list: \"Zig OS\" was missing, added again\n");
         break :blk added;
     };
+    if (efi.tidyEntry(num)) sys.out("boot list: \"Zig OS\" entry cleaned up\n");
     efi.putBeforeOthersOnEsp(e.guid, num);
     efi.removeDuplicates(e.guid, num, &log);
     efi.removeOtherNames(e.guid, num, &log);
