@@ -27,7 +27,7 @@ attached to that release as `packages.txt`.
 | GRUB 2 (signed EFI binary) | Ubuntu `grub-efi-amd64-signed` | GPL-3.0-or-later |
 | SYSLINUX / ISOLINUX / EXTLINUX | Ubuntu `syslinux`, `isolinux`, `extlinux` | GPL-2.0-or-later |
 | Mozilla Firefox | Mozilla's official Linux release build (via conda-forge), updater and crash reporter removed, settings added through Firefox's own `distribution/` policies | MPL-2.0. "Firefox" and the Firefox logo are trademarks of the Mozilla Foundation |
-| Mesa (OpenGL/Vulkan graphics drivers) | Ubuntu `mesa` packages | MIT and others |
+| Mesa 25.2.8 (OpenGL graphics drivers: iris, crocus, virgl, softpipe) | built by `build/universal/scripts/mesa.sh` from Ubuntu's `mesa` source package, unchanged | MIT and others |
 | wlroots, Wayland, libxkbcommon, pixman, libdrm | Ubuntu | MIT |
 | Xwayland | Ubuntu `xwayland` | MIT/X11 |
 | GTK 3, GLib, Pango, Cairo, GDK-Pixbuf | Ubuntu | LGPL-2.1-or-later (Cairo: LGPL-2.1 / MPL-1.1) |
