@@ -15,4 +15,4 @@ of Zig OS without Wolf's written permission.
 | settings-background.png | Background of the Settings app |
 
 The build turns these into the sizes and raw formats the desktop uses
-(see build/universal/scripts/art.py).
+(`zbuild art`, see build/universal/tools).

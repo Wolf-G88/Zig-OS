@@ -27,13 +27,14 @@ Ubuntu Linux kernel. The ISO is built on an Ubuntu 24.04 x86-64 machine.
 | `src/zstore` | App Store (Flathub via Flatpak) |
 | `src/zgames` | Game Store add-on (optional, not on the ISO): GPU driver setup (`zigos-gpu`) and the game catalog; see its README |
 | `build/base` | scripts that assemble the base root tree from Ubuntu packages, plus kernel config fragments from the earlier custom-kernel builds |
-| `build/universal/scripts` | the universal ISO build (`build-universal.sh`), firmware picker, module pruning, art conversion, QEMU test driver |
+| `build/universal/scripts` | the universal ISO build: `remaster.sh` (V1.1 and later), `build-universal.sh` (from scratch) |
+| `build/universal/tools` | `zbuild`, the build's helper program: firmware picker, module dependencies, art conversion |
 | `art/` | Wolf's artwork (not GPL, see NOTICE) |
 
 ## Tools
 
-- Zig 0.15.2 (`pip install ziglang==0.15.2` works; put its `zig` on PATH)
-- Ubuntu 24.04 packages: `build-essential squashfs-tools xorriso isolinux syslinux-utils mtools dosfstools zstd cpio python3-pil kmod`
+- Zig 0.15.2 (from ziglang.org; put `zig` on PATH)
+- Ubuntu 24.04 packages: `build-essential squashfs-tools xorriso isolinux syslinux-utils mtools dosfstools zstd cpio kmod`
 - Dev headers for the GUI programs: `libwlroots-0.17-dev libwayland-dev libxkbcommon-dev libpixman-1-dev libdrm-dev libgtk-3-dev libwebkit2gtk-4.1-dev libcurl4-gnutls-dev`
 - `qemu-system-x86 ovmf` for testing
 
@@ -48,6 +49,7 @@ cd src/zstore  && zig build --release=small
 cd src/zsettings && zig build --release=safe
 cd src/zcamera   && zig build --release=safe
 cd src/zterm && zig build --release=small   # also zedit, zupdater
+cd build/universal/tools && zig build --release=safe   # zbuild (build machine only)
 cd src/zupdate   && zig build-exe src/main.zig -O ReleaseSmall -target x86_64-linux-musl -femit-bin=zigos-update
 ```
 
@@ -72,13 +74,13 @@ the ISO plus its `.sha256`. `ZIGOS_TAG` must be the tag the release will get.
 
 1. Kernel: `apt-get download linux-image-7.0.0-44-generic linux-modules-7.0.0-44-generic`
    and unpack them; the build prunes server-only modules and repairs module
-   dependencies (`fix-mod-deps.py`, `initrd-mods.py`).
+   dependencies (`zbuild fix-mod-deps`, `zbuild initrd-mods`).
 2. Firmware: Ubuntu's split `linux-firmware-*` packages and
-   `firmware-sof-signed`, filtered by `pick-firmware.py`.
+   `firmware-sof-signed`, filtered by `zbuild pick-firmware`.
 3. Secure Boot: Ubuntu's `shim-signed` and `grub-efi-amd64-signed`.
 4. Base root tree: `build/base/mkroot.sh` (Ubuntu runtime libraries, Firefox,
    Mesa, fonts, trimmed).
-5. Art: `python3 build/universal/scripts/art.py art/ <out>` converts Wolf's PNGs to the
+5. Art: `zbuild art art/ <out>` converts Wolf's PNGs to the
    desktop's raw formats; the build also expects `settings-background.jpg` (from
    `art/settings-background.png`) and `wallpaper-wolf.jpg` (from `art/wallpaper.png`) there.
 6. `ZIGOS_VERSION=v2026.12.06 build/universal/scripts/build-universal.sh`
@@ -87,8 +89,8 @@ the ISO plus its `.sha256`. `ZIGOS_TAG` must be the tag the release will get.
 
 ## Testing
 
-`build/universal/scripts/qtest.py` boots the ISO in QEMU (BIOS or UEFI) and
-clicks through the desktop. Always test the real user flow (Wi-Fi, sound,
+Boot the ISO in QEMU, with BIOS and with UEFI (OVMF), and click through the
+desktop. Always test the real user flow (Wi-Fi, sound,
 install, update) before a release.
 
 ## Forks
