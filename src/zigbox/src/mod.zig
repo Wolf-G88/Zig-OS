@@ -187,6 +187,12 @@ fn loadModule(db: Db, name: []const u8, depth: u8) bool {
     return loadFile(db, line[0..colon]);
 }
 
+/// Virtualization drivers: every PC's processor asks for them, but only virtual machine apps use
+/// them, so they wait until one opens /dev/kvm (see modprobe). /etc/modprobe.d says so to udev.
+fn isKvm(name: []const u8) bool {
+    return std.mem.eql(u8, name, "kvm_intel") or std.mem.eql(u8, name, "kvm_amd");
+}
+
 /// Load every module whose alias pattern matches `modalias`. Returns how many loaded.
 fn loadAlias(db: Db, modalias: []const u8) usize {
     var count: usize = 0;
@@ -198,7 +204,7 @@ fn loadAlias(db: Db, modalias: []const u8) usize {
         if (!glob(rest[0..sp], modalias)) continue;
         var nb: [128]u8 = undefined;
         const name = normName(&nb, rest[sp + 1 ..]);
-        if (isLoaded(name)) continue;
+        if (isLoaded(name) or isKvm(name)) continue;
         if (loadModule(db, name, 0)) count += 1;
     }
     return count;
@@ -264,6 +270,11 @@ pub fn modprobe(args: []const [*:0]const u8) u8 {
     for (args[1..]) |a| {
         const arg = std.mem.span(a);
         if (arg.len > 0 and arg[0] == '-') continue;
+        // the kernel asks for this when a program opens /dev/kvm; only the one that fits loads
+        if (std.mem.eql(u8, arg, "char-major-10-232")) {
+            if (!loadModule(db, "kvm_intel", 0) and !loadModule(db, "kvm_amd", 0)) status = 1;
+            continue;
+        }
         var nb: [128]u8 = undefined;
         const name = normName(&nb, arg);
         if (loadModule(db, name, 0)) continue;

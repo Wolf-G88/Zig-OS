@@ -44,6 +44,7 @@ pub fn visible() bool {
 pub fn open() void {
     message = "";
     mode = .list;
+    @import("hwctl.zig").wakeSound(); // headphones and speakers can only connect while sound runs
     search();
     draw();
 }

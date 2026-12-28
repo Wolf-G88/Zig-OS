@@ -728,6 +728,7 @@ fn fillDevices(box: *c.GtkWidget, want: []const u8, empty: []const u8) void {
 fn refreshSound() void {
     refreshing = true;
     defer refreshing = false;
+    _ = capture("zigos-sound wait"); // sound starts when first needed
     if (wpVolume("@DEFAULT_AUDIO_SINK@")) |v| c.gtk_range_set_value(@ptrCast(vol_scale), v * 100);
     if (wpVolume("@DEFAULT_AUDIO_SOURCE@")) |v| c.gtk_range_set_value(@ptrCast(mic_scale), v * 100);
     fillDevices(out_box, "Sinks:", "No speakers or headphones found. Check Drivers.");
@@ -865,6 +866,7 @@ var bt_status: *c.GtkWidget = undefined;
 fn refreshBt() void {
     refreshing = true;
     defer refreshing = false;
+    runBg("zigos-sound wait"); // headphones and speakers can only connect while sound runs
     const o = capture("bluetoothctl show");
     const powered = std.mem.eql(u8, field(o, "Powered"), "yes");
     const present = std.mem.indexOf(u8, o, "Controller") != null;

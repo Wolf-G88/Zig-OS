@@ -38,6 +38,7 @@ for p in zterm zedit zupdater; do (cd "$S/$p" && zig build --release=small); don
 (cd "$S/zweb" && sh build.sh)
 (cd "$S/den-task-manager" && zig build --release=small -Dzigos=true)
 (cd "$S/zupdate" && zig build-exe src/main.zig -O ReleaseSmall -target x86_64-linux-musl -femit-bin=../out/zigos-update && rm -f ../out/zigos-update.o)
+(cd "$S/zigos-sound" && zig build-exe main.zig -O ReleaseSmall -target x86_64-linux-musl -femit-bin=../out/zigos-sound && rm -f ../out/zigos-sound.o)
 
 echo "== install them"
 cp "$S/zigbox/zig-out/bin/zigbox" "$R/bin/zigbox"
@@ -49,6 +50,9 @@ cp "$S/out/zdesk" "$US/bin/zdesk"
 # the session: zdesk-session starts zigos-desktop, which runs the chosen desktop through zdesk-inner
 install -m 755 "$S/zdesk/session.sh" "$US/bin/zdesk-session"
 install -m 755 "$S/zdesk/inner.sh" "$US/bin/zdesk-inner"
+install -m 755 "$S/out/zigos-sound" "$US/bin/zigos-sound"
+# and wireplumber lets the first program wait for the speakers (it is there before them)
+grep -q "Zig OS" "$US/share/wireplumber/scripts/policy-node.lua" || patch -s -d "$US" -p1 < "$REPO/build/universal/wireplumber-wait.patch"
 install -m 755 "$S/zdesk/zigos-desktop.sh" "$US/bin/zigos-desktop"
 cp "$S/zfiles/zig-out/bin/zfiles" "$US/bin/zfiles"
 cp "$S/zsettings/zig-out/bin/zsettings" "$US/bin/zsettings"
@@ -67,7 +71,12 @@ for s in 16 22 24 32 48 64 128; do
 done
 install -m 4755 "$S/zadmin/zig-out/bin/zoo" "$US/bin/zoo"
 # USB sticks: load their drivers at start-up (some PCs never ask for them)
-printf 'modprobe usb_storage\nmodprobe uas\nmodprobe udf\nmodprobe isofs\necho 2000 > /sys/module/block/parameters/events_dfl_poll_msecs\n' > "$R/etc/rc.d/06-usb-storage.sh"
+printf 'modprobe usb_storage\nmodprobe uas\necho 2000 > /sys/module/block/parameters/events_dfl_poll_msecs\n' > "$R/etc/rc.d/06-usb-storage.sh"
+# drivers left for when they are needed: disc file systems (the kernel loads them on mounting) and
+# virtualization (see zdesk-session)
+for m in kvm_intel kvm_amd; do
+  grep -qx "blacklist $m" "$R/etc/modprobe.d/zigos.conf" || echo "blacklist $m" >> "$R/etc/modprobe.d/zigos.conf"
+done
 # memory: the Ubuntu kernel holds back far more free memory than a small laptop needs
 cp "$REPO/build/universal/rc.d/02-memory.sh" "$REPO/build/universal/rc.d/20-boot-entry.sh" "$R/etc/rc.d/"
 # App Store apps: which account each runs as (unlisted = the normal account)

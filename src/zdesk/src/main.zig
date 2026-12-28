@@ -49,16 +49,18 @@ const row_h = 40;
 const PixBuf = struct {
     base: c.struct_wlr_buffer,
     canvas: gfx.Canvas,
+    gone: bool = false, // pixels freed, the graphics chip has its own copy
 };
 
 fn pbDestroy(b: [*c]c.struct_wlr_buffer) callconv(.c) void {
     const self: *PixBuf = @fieldParentPtr("base", @as(*c.struct_wlr_buffer, @ptrCast(b)));
-    alloc.free(self.canvas.px);
+    if (!self.gone) alloc.free(self.canvas.px);
     alloc.destroy(self);
 }
 fn pbBegin(b: [*c]c.struct_wlr_buffer, flags: u32, data: [*c]?*anyopaque, format: [*c]u32, stride: [*c]usize) callconv(.c) bool {
     _ = flags;
     const self: *PixBuf = @fieldParentPtr("base", @as(*c.struct_wlr_buffer, @ptrCast(b)));
+    if (self.gone) return false;
     data.* = self.canvas.px.ptr;
     format.* = c.DRM_FORMAT_ARGB8888;
     stride.* = @intCast(self.canvas.w * 4);
@@ -76,6 +78,7 @@ const pb_impl = c.struct_wlr_buffer_impl{
 
 pub fn newPixBuf(w: i32, h: i32) !*PixBuf {
     const pb = try alloc.create(PixBuf);
+    pb.gone = false;
     pb.canvas = try gfx.Canvas.init(alloc, w, h);
     c.wlr_buffer_init(&pb.base, &pb_impl, w, h);
     return pb;
@@ -675,8 +678,12 @@ fn sliderSet(a: Action, x: f64) void {
     drawMenu(&S.dropdown, dropdown_items, S.dropdown.x, S.dropdown.y);
 }
 
+fn redrawDropdown() void {
+    if (S.dropdown.visible()) drawMenu(&S.dropdown, dropdown_items, S.dropdown.x, S.dropdown.y);
+}
+
 fn openDropdown() void {
-    hw.refreshVolume();
+    hw.refreshVolume(redrawDropdown);
     drawMenu(&S.dropdown, dropdown_items, S.screen_w - menu_w - 10, 8 + status_h + 6);
     drawStatus();
 }
@@ -935,9 +942,75 @@ fn drawWallpaper() void {
     _ = f.readAll(std.mem.sliceAsBytes(pb.canvas.px)) catch {};
     showWallpaper(pb);
 }
-fn showWallpaper(pb: *PixBuf) void {
+/// Shows the picture at the screen's own size: a bigger one only costs memory.
+fn showWallpaper(big: *PixBuf) void {
+    const pb = shrinkPicture(big, S.screen_w, S.screen_h) orelse big;
+    if (pb != big) c.wlr_buffer_drop(&big.base);
+    wallpaper_pb = pb;
     S.wallpaper.show(S.bg_tree, pb, 0, 0);
     c.wlr_scene_buffer_set_dest_size(S.wallpaper.node.?, S.screen_w, S.screen_h);
+}
+
+/// The wallpaper while its pixels are still in our own memory.
+var wallpaper_pb: ?*PixBuf = null;
+
+/// With a graphics chip, the wallpaper is in graphics memory after the first picture on screen, so
+/// our copy can go (8 MB at 1920x1080). Without one, the picture is drawn from our copy: it stays.
+fn freeWallpaperCopy() void {
+    const pb = wallpaper_pb orelse return;
+    const node = S.wallpaper.node orelse return;
+    if (node.buffer != &pb.base or node.texture == null) return;
+    wallpaper_pb = null;
+    if (c.wlr_renderer_is_pixman(S.renderer)) return;
+    alloc.free(pb.canvas.px);
+    pb.canvas.px = &.{};
+    pb.gone = true;
+}
+
+/// A smaller copy of `src`, each pixel the average of the area it covers. Null if `src` is no
+/// bigger than the wanted size.
+fn shrinkPicture(src: *PixBuf, w: i32, h: i32) ?*PixBuf {
+    const sw = src.canvas.w;
+    const sh = src.canvas.h;
+    if (w < 1 or h < 1 or w > sw or h > sh or (w == sw and h == sh)) return null;
+    const pb = newPixBuf(w, h) catch return null;
+    const sum = alloc.alloc([3]f32, @intCast(w)) catch {
+        c.wlr_buffer_drop(&pb.base);
+        return null;
+    };
+    defer alloc.free(sum);
+    const step_x = @as(f32, @floatFromInt(sw)) / @as(f32, @floatFromInt(w));
+    const step_y = @as(f32, @floatFromInt(sh)) / @as(f32, @floatFromInt(h));
+    const area = 1.0 / (step_x * step_y);
+    for (0..@intCast(h)) |y| {
+        @memset(sum, .{ 0, 0, 0 });
+        const y0 = @as(f32, @floatFromInt(y)) * step_y;
+        const y1 = y0 + step_y;
+        var sy: usize = @intFromFloat(y0);
+        while (sy < sh and @as(f32, @floatFromInt(sy)) < y1) : (sy += 1) {
+            const part_y = @min(y1, @as(f32, @floatFromInt(sy + 1))) - @max(y0, @as(f32, @floatFromInt(sy)));
+            const line = src.canvas.px[sy * @as(usize, @intCast(sw)) ..][0..@intCast(sw)];
+            for (sum, 0..) |*s, x| {
+                const x0 = @as(f32, @floatFromInt(x)) * step_x;
+                const x1 = x0 + step_x;
+                var sx: usize = @intFromFloat(x0);
+                while (sx < sw and @as(f32, @floatFromInt(sx)) < x1) : (sx += 1) {
+                    const k = part_y * (@min(x1, @as(f32, @floatFromInt(sx + 1))) - @max(x0, @as(f32, @floatFromInt(sx))));
+                    const p = line[sx];
+                    s[0] += k * @as(f32, @floatFromInt(p & 255));
+                    s[1] += k * @as(f32, @floatFromInt(p >> 8 & 255));
+                    s[2] += k * @as(f32, @floatFromInt(p >> 16 & 255));
+                }
+            }
+        }
+        const out = pb.canvas.px[y * @as(usize, @intCast(w)) ..][0..@intCast(w)];
+        for (sum, out) |s, *o| {
+            var v: [3]u32 = undefined;
+            for (s, &v) |f, *i| i.* = @intFromFloat(@min(255, f * area + 0.5));
+            o.* = 0xff000000 | v[2] << 16 | v[1] << 8 | v[0];
+        }
+    }
+    return pb;
 }
 
 // ------------------------------------------------------------------ desktop icons
@@ -1081,12 +1154,10 @@ fn run(a: Action) void {
             spawn("/usr/bin/zupdater --online"),
         .editor => spawn("/usr/bin/zedit"),
         .vol_up, .vol_down => {
-            hw.stepVolume(a == .vol_up);
-            volumeOsd();
+            hw.stepVolume(a == .vol_up, volumeOsd);
         },
         .mute => {
-            hw.toggleMute();
-            volumeOsd();
+            hw.toggleMute(volumeOsd);
         },
         .vol_slider, .bright_slider => {},
         .airplane => toggleAirplane(),
@@ -1163,8 +1234,7 @@ fn uiClick(x: f64, y: f64, button: u32) bool {
                     S.slider_drag = a;
                     sliderSet(a, x);
                 } else if (a == .vol_slider) {
-                    hw.toggleMute();
-                    drawMenu(&S.dropdown, dropdown_items, S.dropdown.x, S.dropdown.y);
+                    hw.toggleMute(redrawDropdown);
                 }
             },
             .airplane => {
@@ -1474,6 +1544,7 @@ fn outputFrame(l: [*c]c.struct_wl_listener, _: ?*anyopaque) callconv(.c) void {
     const out: *Output = @fieldParentPtr("frame", @as(*c.struct_wl_listener, @ptrCast(l)));
     const so = c.wlr_scene_get_scene_output(S.scene, out.wlr) orelse return;
     _ = c.wlr_scene_output_commit(so, null);
+    if (wallpaper_pb != null) freeWallpaperCopy();
     var now: c.struct_timespec = undefined;
     _ = c.clock_gettime(c.CLOCK_MONOTONIC, &now);
     c.wlr_scene_output_send_frame_done(so, &now);

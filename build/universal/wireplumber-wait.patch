@@ -1,0 +1,44 @@
+--- a/share/wireplumber/scripts/policy-node.lua	2026-12-28 23:37:57.154071531 +0000
++++ b/share/wireplumber/scripts/policy-node.lua	2026-12-28 23:37:57.173947481 +0000
+@@ -20,6 +20,7 @@
+ self.pending_rescan = false
+ self.events_skipped = false
+ self.pending_error_timer = nil
++self.settling = true -- Zig OS: see the end of this file
+ 
+ function rescan()
+   for si in linkables_om:iterate() do
+@@ -795,6 +796,11 @@
+       return
+     end
+ 
++    if self.settling then
++      Log.info (si, "... waiting for the sound devices")
++      return
++    end
++
+     local client_id = node.properties["client.id"]
+     if client_id then
+       local client = clients_om:lookup {
+@@ -1059,3 +1065,10 @@
+ pending_linkables_om:activate()
+ links_om:activate()
+ devices_om:activate()
++
++-- Zig OS starts sound when a program first needs it, so that program is here before the speakers
++-- and microphones are. For the first seconds it waits for them instead of getting an error.
++Core.timeout_add (4000, function()
++  self.settling = false
++  scheduleRescan ()
++end)
+--- a/share/wireplumber/scripts/fallback-sink.lua	2026-12-28 23:38:46.518907557 +0000
++++ b/share/wireplumber/scripts/fallback-sink.lua	2026-12-28 23:38:46.520652126 +0000
+@@ -65,7 +65,7 @@
+   if timeout_source then
+     timeout_source:destroy()
+   end
+-  timeout_source = Core.timeout_add(1000, function ()
++  timeout_source = Core.timeout_add(3000, function () -- Zig OS: was 1000, too soon on slow PCs at the first start
+     checkSinks()
+     timeout_source = nil
+   end)

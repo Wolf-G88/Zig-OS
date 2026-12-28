@@ -1,12 +1,7 @@
-# Runs inside the session D-Bus: audio first (Firefox needs a PulseAudio server), then the desktop
-# named by $1 (see zigos-desktop).
-pipewire > /var/log/pipewire.log 2>&1 &
+# Runs inside the session D-Bus: the sound service first (it starts pipewire, wireplumber and
+# pipewire-pulse when a program first needs sound), then the desktop named by $1 (see zigos-desktop).
+zigos-sound > /var/log/zigos-sound.log 2>&1 &
 audio=$!
-sleep 1
-wireplumber > /var/log/wireplumber.log 2>&1 &
-audio="$audio $!"
-pipewire-pulse > /var/log/pipewire-pulse.log 2>&1 &
-audio="$audio $!"
 
 # the folders both desktops list (Files makes them too)
 mkdir -p "$HOME"/{Desktop,Documents,Downloads,Music,Pictures,Videos}
@@ -31,4 +26,5 @@ den-room) /usr/bin/den-room-session ;;
 esac
 code=$?
 kill $audio 2>/dev/null
+wait $audio # it stops the three sound programs before it ends
 exit $code
