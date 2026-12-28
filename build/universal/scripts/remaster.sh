@@ -3,7 +3,7 @@
 # are gone, so this keeps universal 8's kernel, firmware, Firefox and WebKit images and replaces
 # the Zig programs, adds firmware, icons and boot-critical drivers).
 #
-#   remaster.sh UNIVERSAL8.iso OUT.iso
+#   remaster.sh UNIVERSAL8.iso OUT.iso      (a later release ISO works as the first one too)
 #
 # Needs: zig 0.15.2 on PATH, xorriso, squashfs-tools, zstd, cpio, mtools, dosfstools, kmod,
 # isolinux, syslinux-common, libgtk-3-bin (gtk-update-icon-cache), and the -dev packages listed in
@@ -15,8 +15,8 @@ S=$REPO/src
 V=7.0.0-44-generic
 B=${ZIGOS_BUILD_DIR:-$HOME/zigos-remaster}
 DL=$B/dl
-VERSION=${ZIGOS_VERSION:-Universal V1.4}
-TAG=${ZIGOS_TAG:-v1.4}
+VERSION=${ZIGOS_VERSION:-Universal V1.5}
+TAG=${ZIGOS_TAG:-v1.5}
 rm -rf "$B/iso" "$B/initrd" "$B/usr" "$B/fw" "$B/pkg"; mkdir -p "$B" "$DL" "$(dirname "$OUT")"
 
 echo "== unpack $IN"
@@ -45,6 +45,10 @@ for a in grep egrep fgrep head tail cut sort uniq wc tr printf tee ln chmod base
   ln -sfn zigbox "$R/bin/$a"
 done
 cp "$S/out/zdesk" "$US/bin/zdesk"
+# the session: zdesk-session starts zigos-desktop, which runs the chosen desktop through zdesk-inner
+install -m 755 "$S/zdesk/session.sh" "$US/bin/zdesk-session"
+install -m 755 "$S/zdesk/inner.sh" "$US/bin/zdesk-inner"
+install -m 755 "$S/zdesk/zigos-desktop.sh" "$US/bin/zigos-desktop"
 cp "$S/zfiles/zig-out/bin/zfiles" "$US/bin/zfiles"
 cp "$S/zsettings/zig-out/bin/zsettings" "$US/bin/zsettings"
 cp "$S/zstore/zig-out/bin/zstore" "$US/bin/zstore"
@@ -138,6 +142,9 @@ fi
 rm -f "$US/lib/zigos/fbx64.efi" # V1.1-V1.3; zadmin now puts GRUB under that name in EFI/BOOT
 cmp "$P/usr/lib/shim/shimx64.efi.dualsigned" "$US/lib/zigos/shimx64.efi"
 
+echo "== Den Penthouse, Den Text Editor, Den Penthouse Room"
+bash "$REPO/build/universal/scripts/den-apps.sh" "$US" "$R/etc" "$B/den" > "$B/den-apps.log" 2>&1 || { tail -20 "$B/den-apps.log"; exit 1; }
+
 echo "== firmware"
 F=$P/lib/firmware; FW=$US/lib/firmware
 add_fw() { # copy, store uncompressed (squashfs packs it better)
@@ -165,6 +172,12 @@ add_mod() {
 }
 for m in $want; do add_mod "$m"; done
 depmod -b "$R/usr" "$V"
+
+# kernel developers' modules: the kernel's own test programs and its header files. No hardware uses
+# them, and they are over 9 MB (the room the Den apps need under the 500 MiB file limit)
+for m in kernel/kheaders lib/test_bpf; do
+  rm -f "$MU/kernel/$m.ko"; sed -i "\|^kernel/$m\.ko|d" "$MU/modules.dep"
+done
 
 # library list (/etc/ld.so.cache): install scripts look libraries up with `ldconfig -p`
 ln -sf /usr/sbin/ldconfig "$R/sbin/ldconfig"; ln -sf /usr/sbin/ldconfig.real "$R/sbin/ldconfig.real"

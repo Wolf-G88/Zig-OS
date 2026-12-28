@@ -36,7 +36,7 @@ Ubuntu Linux kernel. The ISO is built on an Ubuntu 24.04 x86-64 machine.
 
 - Zig 0.15.2 (from ziglang.org; put `zig` on PATH)
 - Ubuntu 24.04 packages: `build-essential squashfs-tools xorriso isolinux syslinux-utils mtools dosfstools zstd cpio kmod`
-- Dev headers for the GUI programs: `libwlroots-0.17-dev libwayland-dev libxkbcommon-dev libpixman-1-dev libdrm-dev libgtk-3-dev libwebkit2gtk-4.1-dev libcurl4-gnutls-dev`
+- Dev headers for the GUI programs: `libwlroots-dev (0.17) libwayland-dev libxkbcommon-dev libpixman-1-dev libdrm-dev libgtk-3-dev libwebkit2gtk-4.1-dev libcurl4-gnutls-dev libvte-2.91-dev libgtksourceview-4-dev libflatpak-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev`
 - `qemu-system-x86 ovmf` for testing
 
 ## Building single programs

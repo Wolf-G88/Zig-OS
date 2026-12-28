@@ -8,6 +8,9 @@ audio="$audio $!"
 pipewire-pulse > /var/log/pipewire-pulse.log 2>&1 &
 audio="$audio $!"
 
+# the folders both desktops list (Files makes them too)
+mkdir -p "$HOME"/{Desktop,Documents,Downloads,Music,Pictures,Videos}
+
 # In Room, Den Penthouse and Den Text Editor open folders and text; the original desktop gets its
 # own programs back. A person who made them the default (or not) by hand is left alone.
 mark=$HOME/.config/zigos/den-look
