@@ -10,7 +10,7 @@
 set -euo pipefail
 US=$(realpath "$1"); ETC=$(realpath "$2"); W=$(realpath -m "$3")
 PENTHOUSE=8718ecde76c21de1da58337204c68e7a9b091dfb1ba978b5dabde0f0f8873d0a # 0.2.9, editor 0.1.2
-ROOM=15e3cb1ea9aa55e013fae5b5e23e44cc260ce59432885fec4a1d47af2a750a79      # 0.1.23
+ROOM=3fa793acc038ffb7bf08c6b113a6943841906f8399b5a611d348107735f447b6      # 0.1.24
 
 get() { # REPOSITORY COMMIT: the source, checked by its commit number
   [ "$(git -C "$W/$1" rev-parse HEAD 2>/dev/null)" = "$2" ] && return
@@ -38,10 +38,6 @@ find "$X/usr/share/doc" -type f ! -name copyright ! -name shortcuts.conf -delete
 for a in penthouse den-text-editor; do # listed under "Your apps"
   sed -i 's/^Type=Application$/&\nX-ZigOS-Menu=true/' "$X/usr/share/applications/$a.desktop"
 done
-# in Room, folders open in Den Penthouse (its settings for Zig OS name the original Files), and
-# icons come from the theme Zig OS has
-sed -i -e "s/^apps.files = zfiles\$/apps.files = penthouse/" -e "\$ a icons = Yaru" "$X/usr/share/den-room/defaults.conf"
-grep -q '^apps.files = penthouse$' "$X/usr/share/den-room/defaults.conf"
 cp -a "$X/usr/." "$US/"
 cp -a "$X/etc/." "$ETC/"
 
