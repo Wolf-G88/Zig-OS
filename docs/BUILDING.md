@@ -23,6 +23,8 @@ Ubuntu Linux kernel. The ISO is built on an Ubuntu 24.04 x86-64 machine.
 | `src/zupdate` | `zigos-update`: checks GitHub Releases for a newer build, downloads and verifies it (see UPDATES.md) |
 | `src/zigos-drivers` | finds hardware that needs firmware and downloads it (Drivers panel helper) |
 | `src/den-task-manager` | Den Task Manager, Wolf's own app (MIT, version 0.1.2 from its own repository). `-Dzigos=true` leaves out the Maximize button and opens folders in Files |
+| `src/zdesk/zigos-desktop.sh` | runs the desktop chosen in Settings > Personalize: zdesk (default) or Den Penthouse Room, and goes back to zdesk when Room is logged out of or fails |
+| `build/universal/scripts/den-apps.sh` | builds Den Penthouse, Den Text Editor and Den Penthouse Room from their own repositories (fixed commits) and adds them to the image |
 | `src/zfiles`, `src/zmount` | file manager and drive mounting helper |
 | `src/zweb` | small WebKitGTK browser |
 | `src/zstore` | App Store (Flathub via Flatpak) |
@@ -37,6 +39,7 @@ Ubuntu Linux kernel. The ISO is built on an Ubuntu 24.04 x86-64 machine.
 - Zig 0.15.2 (from ziglang.org; put `zig` on PATH)
 - Ubuntu 24.04 packages: `build-essential squashfs-tools xorriso isolinux syslinux-utils mtools dosfstools zstd cpio kmod`
 - Dev headers for the GUI programs: `libwlroots-dev (0.17) libwayland-dev libxkbcommon-dev libpixman-1-dev libdrm-dev libgtk-3-dev libwebkit2gtk-4.1-dev libcurl4-gnutls-dev libvte-2.91-dev libgtksourceview-4-dev libflatpak-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev`
+- For Den Penthouse Room (`den-apps.sh`): `git meson ninja-build python3 pkg-config libegl-dev libgles-dev libgbm-dev libudev-dev libseat-dev libinput-dev hwdata libexpat1-dev libffi-dev libxml2-dev libxcb1-dev libxcb-composite0-dev libxcb-ewmh-dev libxcb-icccm4-dev libxcb-render0-dev libxcb-res0-dev libxcb-xfixes0-dev wayland-protocols xwayland libglib2.0-bin`
 - `qemu-system-x86 ovmf` for testing
 
 ## Building single programs
@@ -62,11 +65,11 @@ The original build inputs below were lost, so releases from V1.1 on are made by
 rebuilding the universal-8 ISO with the current programs:
 
 ```sh
-ZIGOS_TAG=v1.4 ZIGOS_VERSION="Universal V1.4" build/universal/scripts/remaster.sh zigos-universal-8.iso zigos-universal-v1.4.iso
+ZIGOS_TAG=v1.5 ZIGOS_VERSION="Universal V1.5" build/universal/scripts/remaster.sh zigos-universal-8.iso zigos-universal-v1.5.iso
 ```
 
 It builds every Zig program, replaces them in the image, adds the Yaru icon
-theme, SVG icon support, extra firmware (AMD graphics, Atheros USB, Marvell
+theme, SVG icon support, the Den apps, extra firmware (AMD graphics, Atheros USB, Marvell
 Wi-Fi), disk drivers for the start-up image (Intel VMD/RST, UFS, RAID/VM
 controllers) and shim's fallback loader, writes the version files and packs
 the ISO plus its `.sha256`. `ZIGOS_TAG` must be the tag the release will get.

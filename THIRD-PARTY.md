@@ -6,6 +6,13 @@ zstore, zigos-drivers and the build scripts) is GPL-3.0, see LICENSE.
 `src/den-task-manager` is Wolf's Den Task Manager, under the MIT license in its
 own folder (with the stb headers by Sean Barrett, MIT or public domain).
 
+The image also has Wolf's Den Penthouse, Den Text Editor and Den Penthouse Room,
+MIT, built unchanged from their own repositories (the commits are in
+`build/universal/scripts/den-apps.sh`). Their notices, and those of what they
+build in (stb; wlroots and libdisplay-info in Room), are in the image under
+`/usr/share/doc`. The Wolf Tech and Den names and logos are not MIT and stay
+Wolf's.
+
 A Zig OS image also contains software written by other projects. Each part
 keeps its own license and its own trademarks; Zig OS does not relicense
 them. Most of these come unmodified from Ubuntu 24.04 ("noble") and newer
