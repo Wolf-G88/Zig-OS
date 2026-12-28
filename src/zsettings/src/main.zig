@@ -359,8 +359,57 @@ fn toggle(active: bool, cb: anytype, data: ?*anyopaque) *c.GtkWidget {
     return s;
 }
 
+// Which desktop runs: zigos-desktop reads one word from ~/.config/zigos/desktop-choice.
+const desktop_vals = [_][:0]const u8{ "original", "den-room" };
+var desktop_btn: *c.GtkWidget = undefined;
+
+fn choicePath() [:0]u8 {
+    return fmtZ("{s}/.config/zigos/desktop-choice", .{home()});
+}
+fn roomRunning() bool {
+    var b: [32]u8 = undefined;
+    return std.mem.startsWith(u8, readFile("/run/zigos/desktop", &b), "den-room");
+}
+fn onDesktopChoice(w: *c.GtkWidget, _: ?*anyopaque) callconv(.c) void {
+    const i = c.gtk_combo_box_get_active(@ptrCast(w));
+    if (i < 0 or i >= desktop_vals.len) return;
+    _ = writeFile(choicePath(), fmtZ("{s}\n", .{desktop_vals[@intCast(i)]}));
+    c.gtk_widget_set_sensitive(desktop_btn, @intFromBool((i == 1) != roomRunning()));
+}
+fn onDesktopSwitch(_: *c.GtkWidget, _: ?*anyopaque) callconv(.c) void {
+    const d = c.gtk_message_dialog_new(@ptrCast(window), c.GTK_DIALOG_MODAL, c.GTK_MESSAGE_QUESTION, c.GTK_BUTTONS_NONE, "Switch the desktop now?").?;
+    c.gtk_message_dialog_format_secondary_text(@ptrCast(d), "All open programs will close. Save your work first.");
+    _ = c.gtk_dialog_add_button(@ptrCast(d), "Not now", c.GTK_RESPONSE_CANCEL);
+    _ = c.gtk_dialog_add_button(@ptrCast(d), "Switch now", c.GTK_RESPONSE_ACCEPT);
+    const r = c.gtk_dialog_run(@ptrCast(d));
+    c.gtk_widget_destroy(d);
+    if (r == c.GTK_RESPONSE_ACCEPT) runBg("/usr/bin/zigos-desktop --switch");
+}
+fn desktopCard(p: *c.GtkWidget) void {
+    if (!exists("/usr/bin/den-room-session")) return;
+    const dc = card(p, "Desktop");
+    var nb: [256]u8 = undefined;
+    const note = std.mem.trim(u8, readFile("/run/zigos/desktop-note", &nb), " \n");
+    if (note.len > 0) {
+        c.gtk_box_pack_start(B(dc), label(note, "rowtext"), 0, 0, 0);
+        std.fs.deleteFileAbsolute("/run/zigos/desktop-note") catch {};
+    }
+    const cb = c.gtk_combo_box_text_new().?;
+    c.gtk_combo_box_text_append_text(@ptrCast(cb), "Zig OS (original)");
+    c.gtk_combo_box_text_append_text(@ptrCast(cb), "Den Penthouse Room");
+    var b: [32]u8 = undefined;
+    const room = std.mem.startsWith(u8, readFile(choicePath(), &b), "den-room");
+    c.gtk_combo_box_set_active(@ptrCast(cb), @intFromBool(room));
+    _ = row(dc, "Desktop to use", "Room comes with Den Penthouse for files and Den Text Editor for text.", cb);
+    desktop_btn = button("Switch now...", &onDesktopSwitch, null, false);
+    c.gtk_widget_set_sensitive(desktop_btn, @intFromBool(room != roomRunning()));
+    _ = row(dc, "Change it now", "Otherwise it changes the next time the computer starts.", desktop_btn);
+    sig(cb, "changed", &onDesktopChoice, null);
+}
+
 fn buildPersonalize() *c.GtkWidget {
-    const p = page("Personalize", "Background picture and desktop icons");
+    const p = page("Personalize", "Desktop, background picture and desktop icons");
+    desktopCard(p);
     const bg = card(p, "Background");
     const flow = c.gtk_flow_box_new().?;
     c.gtk_flow_box_set_selection_mode(@ptrCast(flow), c.GTK_SELECTION_NONE);

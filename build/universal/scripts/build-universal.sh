@@ -69,10 +69,6 @@ cp /usr/share/misc/pci.ids "$US/share/zigos/pci.ids"
 rm -rf "$US/share/alsa/ucm2"; cp -a $Z/dl/ucm/x/usr/share/alsa/ucm2 "$US/share/alsa/"
 
 # wired network: ask for an address on the first Ethernet port once drivers are loaded
-sed -i 's|^udevadm settle --timeout=8$|udevadm settle --timeout=8\nnetwatch > /var/log/netwatch.log 2>\&1 \&|' "$US/bin/zdesk-session"
-grep -q 'netwatch' "$US/bin/zdesk-session"
-sed -i 's|^netwatch > /var/log/netwatch.log 2>\&1 \&$|&\nzigos-update watch > /var/log/zigos-update.log 2>\&1 \&|' "$US/bin/zdesk-session"
-grep -q 'zigos-update watch' "$US/bin/zdesk-session"
 # installer/updater with BIOS + UEFI (systemd-boot) support; the Stream-only disk kernel is not used
 (cd "$Z/zadmin/src" && zig build --release=small)
 cp "$Z/zadmin/src/zig-out/bin/zadmin" "$US/sbin/zadmin"

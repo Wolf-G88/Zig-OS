@@ -402,7 +402,9 @@ fn drawDock() void {
             pb.canvas.roundRect(x - 5, iy - 3, dock_icon + 10, dock_icon + 6, 12, gfx.rgba(255, 255, 255, alpha));
         }
         if (ent.xv) |xv| {
-            drawLetterIcon(&pb.canvas, xwl.viewTitle(xv), x, iy, dock_icon);
+            const class = xwl.viewClass(xv);
+            if (class.len == 0 or !icons.draw(&pb.canvas, class, x + 2, iy + 2, dock_icon - 4))
+                drawLetterIcon(&pb.canvas, xwl.viewTitle(xv), x, iy, dock_icon);
             pb.canvas.disc(@floatFromInt(x + @divTrunc(dock_icon, 2)), @floatFromInt(dock_h - 5), 2.5, if (xwl.isMinimized(xv)) dim_col else text_col);
         } else if (ent.view) |v| {
             drawWindowIcon(&pb.canvas, v, x, iy, dock_icon);
