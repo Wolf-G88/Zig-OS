@@ -92,10 +92,12 @@ mkdir -p "$US/share/zigos/icons"
 for i in computer trash-empty trash-full; do cp "$U/art/$i.bgra" "$US/share/zigos/icons/"; done
 
 # kernel modules: all of them in /usr, the boot-critical ones also in the initramfs
-[ -f /tmp/kx.dep ] && python3 -I "$U/scripts/fix-mod-deps.py" "$Z/dl/kx/lib/modules/$V" "$U/mods/usr/lib/modules/$V" /tmp/kx.dep | tail -1
+(cd "$U/tools" && zig build --release=safe)
+ZBUILD=$U/tools/zig-out/bin/zbuild
+[ -f /tmp/kx.dep ] && "$ZBUILD" fix-mod-deps "$Z/dl/kx/lib/modules/$V" "$U/mods/usr/lib/modules/$V" /tmp/kx.dep | tail -1
 cp -a "$U/mods/usr/lib/modules" "$US/lib/"
 mkdir -p "$R/usr/lib/modules/$V"
-python3 -I "$U/scripts/initrd-mods.py" "$U/mods/usr/lib/modules/$V" "$R/usr/lib/modules/$V"
+"$ZBUILD" initrd-mods "$U/mods/usr/lib/modules/$V" "$R/usr/lib/modules/$V"
 depmod -b "$R/usr" "$V"
 # firmware (Stream files from m8 stay; the picked set is added)
 cp -a "$U/fw/usr/lib/firmware/." "$US/lib/firmware/"
