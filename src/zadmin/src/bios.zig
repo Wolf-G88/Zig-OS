@@ -38,9 +38,9 @@ pub fn bootCode(buf: *[440]u8) ?[]const u8 {
 }
 
 /// Copy kernel + initramfs to ESP/zigos and (re)install extlinux. `espdir` is mounted.
-/// `fallback`: also set up EFI/BOOT/BOOTX64.EFI (only when no "Zig OS" boot entry could be
-/// written). Acer/Insyde firmware lists a fallback loader as "Linpus Lite" and GRUB files in
-/// EFI/ubuntu as "ubuntu", so without the need we leave only EFI/ZIGOS with loaders in it.
+/// `fallback`: also set up EFI/BOOT/BOOTX64.EFI, so the drive starts in a PC that has no
+/// "Zig OS" entry. Acer/Insyde firmware lists that file as "Linpus Lite" (see bootentry.zig)
+/// and GRUB files in EFI/ubuntu as "ubuntu", so no loader goes in EFI/ubuntu.
 pub fn install(comptime espdir: []const u8, fallback: bool) bool {
     if (!available()) return false;
     sys.mkdirs(espdir ++ "/zigos", 0o755);
@@ -79,7 +79,8 @@ pub fn install(comptime espdir: []const u8, fallback: bool) bool {
     return sys.run(&.{ "/usr/bin/extlinux", "--install", espdir ++ "/syslinux" }, true) == 0;
 }
 
-/// Delete the EFI/BOOT fallback loader (ours: shim or kernel, GRUB, MokManager).
+/// Delete the EFI/BOOT fallback loader (ours: shim, GRUB, MokManager). BOOTX64.EFI goes first:
+/// without it the firmware ignores the rest.
 pub fn removeFallback(comptime espdir: []const u8) void {
     inline for (.{ "BOOTX64.EFI", "BOOTX64.NEW", "grubx64.efi", "mmx64.efi", "fbx64.efi", "grub.cfg" }) |f| _ = std.os.linux.unlink(espdir ++ "/EFI/BOOT/" ++ f);
     _ = std.os.linux.rmdir(espdir ++ "/EFI/BOOT");

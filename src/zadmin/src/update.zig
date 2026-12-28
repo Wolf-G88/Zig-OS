@@ -421,14 +421,30 @@ pub fn main(kernel: []const u8) u8 {
             // too); drop extra entries the firmware made for our own EFI partition.
             const bios = @import("bios.zig");
             const efi = @import("efi.zig");
+            const bootentry = @import("bootentry.zig");
             var zig_entry: ?u16 = null;
-            if (bios.available() and efi.available() and efi.mountVars()) zig_entry = efi.findZigEntry(esp.guid);
+            var fallback = true;
+            var grub_copy = true;
+            if (bios.available() and efi.available() and efi.mountVars()) {
+                zig_entry = efi.findZigEntry(esp.guid);
+                // zadmin boot-entry took the backup loader away on this PC: don't bring it back
+                if (zig_entry != null and bootentry.hidesFallback(f.disk.n(), esp.guid)) {
+                    fallback = sys.exists(espdir ++ "/EFI/BOOT/BOOTX64.EFI");
+                    grub_copy = sys.exists(espdir ++ "/EFI/BOOT/grubx64.efi");
+                }
+                // a BIOS reset can wipe the entry
+                if (zig_entry == null and ok_k) {
+                    zig_entry = efi.addEntry(esp.num, esp, inst.loader_path, "");
+                    if (zig_entry != null) sys.out("  \"Zig OS\" boot entry was missing; added again\n");
+                }
+            }
             if (ok_k and !bios.available()) {
                 sys.mkdirs(espdir ++ "/EFI/BOOT", 0o755);
                 if (inst.copyFile(kz, espdir ++ "/EFI/BOOT/BOOTX64.NEW"))
                     _ = linux.rename(espdir ++ "/EFI/BOOT/BOOTX64.NEW", espdir ++ "/EFI/BOOT/BOOTX64.EFI");
             }
-            if (ok_k and bios.available()) _ = bios.install(espdir, true);
+            if (ok_k and bios.available()) _ = bios.install(espdir, fallback);
+            if (!grub_copy) _ = linux.unlink(espdir ++ "/EFI/BOOT/grubx64.efi");
             if (ok_k) if (zig_entry) |num| efi.removeOthersOnEsp(esp.guid, num, &logOut);
             linux.sync();
             _ = linux.umount2(espdir, 0);

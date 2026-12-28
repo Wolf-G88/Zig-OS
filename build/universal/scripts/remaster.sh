@@ -15,8 +15,8 @@ S=$REPO/src
 V=7.0.0-44-generic
 B=${ZIGOS_BUILD_DIR:-$HOME/zigos-remaster}
 DL=$B/dl
-VERSION=${ZIGOS_VERSION:-Universal V1.2}
-TAG=${ZIGOS_TAG:-v1.2}
+VERSION=${ZIGOS_VERSION:-Universal V1.3}
+TAG=${ZIGOS_TAG:-v1.3}
 rm -rf "$B/iso" "$B/initrd" "$B/usr" "$B/fw" "$B/pkg"; mkdir -p "$B" "$DL" "$(dirname "$OUT")"
 
 echo "== unpack $IN"
@@ -55,7 +55,7 @@ install -m 4755 "$S/zadmin/zig-out/bin/zoo" "$US/bin/zoo"
 # USB sticks: load their drivers at start-up (some PCs never ask for them)
 printf 'modprobe usb_storage\nmodprobe uas\nmodprobe udf\nmodprobe isofs\necho 2000 > /sys/module/block/parameters/events_dfl_poll_msecs\n' > "$R/etc/rc.d/06-usb-storage.sh"
 # memory: the Ubuntu kernel holds back far more free memory than a small laptop needs
-cp "$REPO/build/universal/rc.d/02-memory.sh" "$R/etc/rc.d/02-memory.sh"
+cp "$REPO/build/universal/rc.d/02-memory.sh" "$REPO/build/universal/rc.d/20-boot-entry.sh" "$R/etc/rc.d/"
 # App Store apps: which account each runs as (unlisted = the normal account)
 printf '%s\n' "# Which account an App Store app runs as. One line per app:  APP.ID user   or   APP.ID admin" \
   "# Apps not listed run as your normal account (no admin rights). Give an app admin rights" \
