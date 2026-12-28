@@ -126,6 +126,11 @@ pub fn location(pid: i32, name: []const u8) void {
     }
     const z = gpa.dupeZ(u8, std.fs.path.dirname(p) orelse "/") catch return;
     defer gpa.free(z);
+    if (apps.inPath("zfiles")) { // the file manager of Zig OS
+        _ = apps.spawn(&.{ "zfiles", z }, false) orelse return say(true, "Could not open the folder", .{});
+        return say(false, "Opened in Files: {s}", .{z[0..@min(z.len, 180)]});
+    }
+    if (!apps.inPath("xdg-open")) return say(true, "No file manager found to open {s}", .{z[0..@min(z.len, 180)]});
     _ = apps.spawn(&.{ "xdg-open", z }, false) orelse return say(true, "Could not open the folder", .{});
     say(false, "Den Penthouse is not installed, opened in the default file manager", .{});
 }

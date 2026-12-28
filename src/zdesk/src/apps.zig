@@ -1,5 +1,6 @@
 //! Installed apps for the "Your apps" panel beside the app menu: Flathub apps, and apps put
-//! there by their own installer (sh install.sh). Read from their .desktop files each time the
+//! there by their own installer (sh install.sh), and the extra apps that come with Zig OS
+//! (X-ZigOS-Menu=true in /usr/share/applications). Read from their .desktop files each time the
 //! menu opens (a few small files).
 const std = @import("std");
 
@@ -24,11 +25,12 @@ const flatpak_dir = "/var/lib/flatpak/exports/share/applications";
 
 pub fn scan() void {
     count = 0;
-    scanDir(flatpak_dir, false);
-    scanDir("/usr/local/share/applications", true);
+    scanDir(flatpak_dir, .flatpak);
+    scanDir("/usr/local/share/applications", .local);
     var hb: [200]u8 = undefined;
     const home = std.posix.getenv("HOME") orelse "/root";
-    if (std.fmt.bufPrint(&hb, "{s}/.local/share/applications", .{home})) |d| scanDir(d, true) else |_| {}
+    if (std.fmt.bufPrint(&hb, "{s}/.local/share/applications", .{home})) |d| scanDir(d, .local) else |_| {}
+    scanDir("/usr/share/applications", .marked); // last: a copy the user installed wins
     std.mem.sort(App, list[0..count], {}, struct {
         fn lt(_: void, x: App, y: App) bool {
             return std.ascii.lessThanIgnoreCase(x.name[0..x.name_len], y.name[0..y.name_len]);
@@ -36,7 +38,16 @@ pub fn scan() void {
     }.lt);
 }
 
-fn scanDir(dir_path: []const u8, local: bool) void {
+/// Where a folder's apps come from. `marked`: only files that ask for a place in the panel.
+const Source = enum { flatpak, local, marked };
+
+fn listed(app_id: []const u8) bool {
+    for (list[0..count]) |*a| if (std.mem.eql(u8, id(a), app_id)) return true;
+    return false;
+}
+
+fn scanDir(dir_path: []const u8, source: Source) void {
+    const local = source != .flatpak;
     var dir = std.fs.openDirAbsolute(dir_path, .{ .iterate = true }) catch return;
     defer dir.close();
     var it = dir.iterate();
@@ -51,6 +62,7 @@ fn scanDir(dir_path: []const u8, local: bool) void {
         var nm: []const u8 = "";
         var hidden = false;
         var has_exec = false;
+        var marked = false;
         var in_main = false;
         var lines = std.mem.splitScalar(u8, text, '\n');
         while (lines.next()) |raw| {
@@ -63,9 +75,12 @@ fn scanDir(dir_path: []const u8, local: bool) void {
             if (nm.len == 0 and std.mem.startsWith(u8, line, "Name=")) nm = line[5..];
             if (std.mem.startsWith(u8, line, "Exec=")) has_exec = true;
             if (std.mem.eql(u8, line, "NoDisplay=true") or std.mem.eql(u8, line, "Hidden=true")) hidden = true;
+            if (std.mem.eql(u8, line, "X-ZigOS-Menu=true")) marked = true;
         }
+        if (source == .marked and !marked) continue;
         if (hidden or nm.len == 0 or (local and !has_exec)) continue;
         const app_id = e.name[0 .. e.name.len - ".desktop".len];
+        if (source == .marked and listed(app_id)) continue;
         // the flatpak app id is the file name; extra launchers are "<id>.<something>.desktop"
         var a: App = .{};
         a.id_len = @min(app_id.len, a.id.len);

@@ -857,6 +857,7 @@ const shortcut_rows = [_][2][]const u8{
     .{ "Windows + D", "Show the desktop" },
     .{ "Windows + E", "Files" },
     .{ "Ctrl + Alt + T", "Terminal" },
+    .{ "Ctrl + Shift + Esc", "Den Task Manager" },
     .{ "Print Screen", "Screenshot into Pictures" },
     .{ "Shift + Print Screen", "Screenshot of an area (drag)" },
     .{ "Alt + Print Screen", "Screenshot of the window" },
@@ -1636,6 +1637,12 @@ fn compositorKey(sym: c.xkb_keysym_t, mods: u32) bool {
             markLaunching(.terminal);
             spawn("/usr/bin/zterm"); // shortcut: always a new terminal window
         }
+        return true;
+    }
+    const ctrl_shift = c.WLR_MODIFIER_CTRL | c.WLR_MODIFIER_SHIFT;
+    if (mods & ctrl_shift == ctrl_shift and sym == c.XKB_KEY_Escape and haveFile("/usr/bin/den-task-manager")) {
+        closePopups();
+        spawn("/usr/bin/den-task-manager"); // brings its open window forward by itself
         return true;
     }
     if (mods & ctrl_alt == ctrl_alt and sym == c.XKB_KEY_BackSpace) {

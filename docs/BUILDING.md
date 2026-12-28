@@ -22,6 +22,7 @@ Ubuntu Linux kernel. The ISO is built on an Ubuntu 24.04 x86-64 machine.
 | `src/zupdater` | window that installs a `.zpatch`, repairs/updates from the USB stick, or runs the online update/repair |
 | `src/zupdate` | `zigos-update`: checks GitHub Releases for a newer build, downloads and verifies it (see UPDATES.md) |
 | `src/zigos-drivers` | finds hardware that needs firmware and downloads it (Drivers panel helper) |
+| `src/den-task-manager` | Den Task Manager, Wolf's own app (MIT, version 0.1.2 from its own repository). `-Dzigos=true` leaves out the Maximize button and opens folders in Files |
 | `src/zfiles`, `src/zmount` | file manager and drive mounting helper |
 | `src/zweb` | small WebKitGTK browser |
 | `src/zstore` | App Store (Flathub via Flatpak) |

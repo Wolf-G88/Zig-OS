@@ -430,7 +430,9 @@ fn title(r: Rect) void {
     hit(r, .title, 0);
     logo(0, S(10), S(-3), S(54)); // 54 x 36
     text.draw(&c, S(76), 0, r.h, "Den Task Manager", fs() + S(6), col(.text), true, r.w - S(248));
-    for ([_]struct { Icon, Act }{ .{ .close, .close }, .{ .max, .max }, .{ .min, .min } }, 0..) |b, i| {
+    const Button = struct { Icon, Act };
+    const buttons = if (options.zigos) [_]Button{ .{ .close, .close }, .{ .min, .min } } else [_]Button{ .{ .close, .close }, .{ .max, .max }, .{ .min, .min } };
+    for (buttons, 0..) |b, i| {
         const q: Rect = .{ .x = r.w - S(46) - @as(i32, @intCast(i)) * S(44), .y = S(8), .w = S(38), .h = S(32) };
         const h = hot(q);
         if (h and b[1] == .close) metal(q, S(4), col(.danger), true) else c.frame(q, S(4), col(.line), if (h) col(.raised) else col(.panel));

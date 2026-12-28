@@ -3,6 +3,9 @@
 Zig OS's own code (zigbox, zdesk, zsettings, zadmin, zfiles, zmount, zweb,
 zstore, zigos-drivers and the build scripts) is GPL-3.0, see LICENSE.
 
+`src/den-task-manager` is Wolf's Den Task Manager, under the MIT license in its
+own folder (with the stb headers by Sean Barrett, MIT or public domain).
+
 A Zig OS image also contains software written by other projects. Each part
 keeps its own license and its own trademarks; Zig OS does not relicense
 them. Most of these come unmodified from Ubuntu 24.04 ("noble") and newer

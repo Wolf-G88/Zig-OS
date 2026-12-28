@@ -8,6 +8,8 @@ pub fn build(b: *std.Build) void {
     const optimize = b.standardOptimizeOption(.{});
     const opts = b.addOptions();
     opts.addOption([]const u8, "version", version);
+    // Zig OS: title bars there have Minimize and Close only (double-click still maximizes).
+    opts.addOption(bool, "zigos", b.option(bool, "zigos", "Build for Zig OS") orelse false);
     const mk = struct {
         fn module(bb: *std.Build, root: []const u8, t: std.Build.ResolvedTarget, o: std.builtin.OptimizeMode, op: *std.Build.Step.Options) *std.Build.Module {
             const m = bb.createModule(.{ .root_source_file = bb.path(root), .target = t, .optimize = o, .strip = o != .Debug, .link_libc = true, .single_threaded = true });

@@ -35,6 +35,7 @@ echo "== build the Zig programs"
 for p in zterm zedit zupdater; do (cd "$S/$p" && zig build --release=small); done
 (cd "$S/zstore" && zig build --release=safe)
 (cd "$S/zmount" && zig build --release=small)
+(cd "$S/den-task-manager" && zig build --release=small -Dzigos=true)
 (cd "$S/zupdate" && zig build-exe src/main.zig -O ReleaseSmall -target x86_64-linux-musl -femit-bin=../out/zigos-update && rm -f ../out/zigos-update.o)
 
 echo "== install them"
@@ -51,6 +52,13 @@ cp "$S/zmount/zig-out/bin/zmount" "$US/bin/zmount"
 for p in zterm zedit zupdater; do cp "$S/$p/zig-out/bin/$p" "$US/bin/$p"; done
 cp "$S/out/zigos-update" "$US/bin/zigos-update"
 cp "$S/zadmin/zig-out/bin/zadmin" "$US/sbin/zadmin"
+# Wolf's own apps, listed under "Your apps" (X-ZigOS-Menu); icons up to 128 px
+D=$S/den-task-manager
+cp "$D/zig-out/bin/den-task-manager" "$US/bin/den-task-manager"
+{ cat "$D/pkg/den-task-manager.desktop"; echo X-ZigOS-Menu=true; } > "$US/share/applications/den-task-manager.desktop"
+for s in 16 22 24 32 48 64 128; do
+  install -D -m 644 "$D/pkg/icons/$s.png" "$US/share/icons/hicolor/${s}x$s/apps/den-task-manager.png"
+done
 install -m 4755 "$S/zadmin/zig-out/bin/zoo" "$US/bin/zoo"
 # USB sticks: load their drivers at start-up (some PCs never ask for them)
 printf 'modprobe usb_storage\nmodprobe uas\nmodprobe udf\nmodprobe isofs\necho 2000 > /sys/module/block/parameters/events_dfl_poll_msecs\n' > "$R/etc/rc.d/06-usb-storage.sh"
