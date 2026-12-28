@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Den Task Manager
+GenericName=Task Manager
+Comment=Small, fast task manager
+Exec=den-task-manager
+Icon=den-task-manager
+Terminal=false
+Categories=System;Monitor;
+StartupNotify=false
+X-KDE-Shortcuts=Ctrl+Shift+Esc,Ctrl+Alt+Esc
+StartupWMClass=den-task-manager
+Keywords=process;task;kill;cpu;memory;performance;monitor;services;
