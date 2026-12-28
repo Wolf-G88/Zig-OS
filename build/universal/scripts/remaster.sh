@@ -35,6 +35,7 @@ echo "== build the Zig programs"
 for p in zterm zedit zupdater; do (cd "$S/$p" && zig build --release=small); done
 (cd "$S/zstore" && zig build --release=safe)
 (cd "$S/zmount" && zig build --release=small)
+(cd "$S/zweb" && sh build.sh)
 (cd "$S/den-task-manager" && zig build --release=small -Dzigos=true)
 (cd "$S/zupdate" && zig build-exe src/main.zig -O ReleaseSmall -target x86_64-linux-musl -femit-bin=../out/zigos-update && rm -f ../out/zigos-update.o)
 
@@ -54,6 +55,7 @@ cp "$S/zsettings/zig-out/bin/zsettings" "$US/bin/zsettings"
 cp "$S/zstore/zig-out/bin/zstore" "$US/bin/zstore"
 cp "$S/zmount/zig-out/bin/zmount" "$US/bin/zmount"
 for p in zterm zedit zupdater; do cp "$S/$p/zig-out/bin/$p" "$US/bin/$p"; done
+cp "$S/zweb/out/zweb" "$US/bin/zweb"
 cp "$S/out/zigos-update" "$US/bin/zigos-update"
 cp "$S/zadmin/zig-out/bin/zadmin" "$US/sbin/zadmin"
 # Wolf's own apps, listed under "Your apps" (X-ZigOS-Menu); icons up to 128 px
