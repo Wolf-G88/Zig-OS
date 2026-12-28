@@ -1027,44 +1027,47 @@ fn sym(comptime T: type, lib: ?*anyopaque, name: [*:0]const u8) ?T {
     return @ptrCast(@alignCast(c.dlsym(lib orelse return null, name) orelse return null));
 }
 
-/// Name of the Mesa driver that EGL picks for one render node, or null if EGL can't start on it.
-/// "unknown" when EGL starts but can't tell the name (a driver that isn't Mesa's).
-fn eglDriver(node: [*:0]const u8) ?[]const u8 {
-    const fd = std.posix.openZ(node, .{ .ACCMODE = .RDWR, .CLOEXEC = true }, 0) catch return null;
+/// True if EGL starts on this render node with a real driver and a chip that ZWeb can use well.
+fn goodGpu(node: [*:0]const u8) bool {
+    const fd = std.posix.openZ(node, .{ .ACCMODE = .RDWR, .CLOEXEC = true }, 0) catch return false;
     const gbm = c.dlopen("libgbm.so.1", c.RTLD_NOW);
     const egl = c.dlopen("libEGL.so.1", c.RTLD_NOW);
-    const createDevice = sym(*const fn (c_int) callconv(.c) ?*anyopaque, gbm, "gbm_create_device") orelse return null;
-    const getDisplay = sym(*const fn (c_uint, ?*anyopaque, ?*const anyopaque) callconv(.c) EglDisplay, egl, "eglGetPlatformDisplay") orelse return null;
-    const initialize = sym(*const fn (EglDisplay, ?*c_int, ?*c_int) callconv(.c) c_uint, egl, "eglInitialize") orelse return null;
-    const getProc = sym(*const fn ([*:0]const u8) callconv(.c) ?*anyopaque, egl, "eglGetProcAddress") orelse return null;
+    const createDevice = sym(*const fn (c_int) callconv(.c) ?*anyopaque, gbm, "gbm_create_device") orelse return false;
+    const getDisplay = sym(*const fn (c_uint, ?*anyopaque, ?*const anyopaque) callconv(.c) EglDisplay, egl, "eglGetPlatformDisplay") orelse return false;
+    const initialize = sym(*const fn (EglDisplay, ?*c_int, ?*c_int) callconv(.c) c_uint, egl, "eglInitialize") orelse return false;
+    const getProc = sym(*const fn ([*:0]const u8) callconv(.c) ?*anyopaque, egl, "eglGetProcAddress") orelse return false;
+    const bindApi = sym(*const fn (c_uint) callconv(.c) c_uint, egl, "eglBindAPI") orelse return false;
+    const createContext = sym(*const fn (EglDisplay, ?*anyopaque, ?*anyopaque, [*]const c_int) callconv(.c) ?*anyopaque, egl, "eglCreateContext") orelse return false;
     const EGL_PLATFORM_GBM = 0x31D7;
-    const dev = createDevice(fd) orelse return null;
-    const dpy = getDisplay(EGL_PLATFORM_GBM, dev, null) orelse return null;
-    if (initialize(dpy, null, null) == 0) return null;
-    const driverName: *const fn (EglDisplay) callconv(.c) [*c]const u8 =
-        @ptrCast(@alignCast(getProc("eglGetDisplayDriverName") orelse return "unknown"));
-    const name = span(driverName(dpy));
-    return if (name.len > 0) name else "unknown";
+    const EGL_OPENGL_ES_API = 0x30A0;
+    const dev = createDevice(fd) orelse return false;
+    const dpy = getDisplay(EGL_PLATFORM_GBM, dev, null) orelse return false;
+    if (initialize(dpy, null, null) == 0) return false;
+    // Mesa's processor-only drivers are "swrast" and "kms_swrast"; no name = not Mesa, a real one
+    if (getProc("eglGetDisplayDriverName")) |f| {
+        const driverName: *const fn (EglDisplay) callconv(.c) [*c]const u8 = @ptrCast(@alignCast(f));
+        if (std.mem.indexOf(u8, span(driverName(dpy)), "swrast") != null) return false;
+    }
+    // Chips without OpenGL ES 3 (Intel before 2011) can't decode web video either, and ZWeb is
+    // only tested on them in processor mode
+    const es3 = [_]c_int{ 0x3098, 3, 0x3038 }; // EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE
+    return bindApi(EGL_OPENGL_ES_API) != 0 and createContext(dpy, null, null, &es3) != null;
 }
 
-/// Mesa's processor-only drivers: "swrast" and "kms_swrast".
-fn isSoftwareDriver(name: []const u8) bool {
-    return std.mem.indexOf(u8, name, "swrast") != null;
-}
-
-/// True if some graphics chip has a driver that really works. A render node alone isn't enough:
-/// the kernel also makes one for chips that our Mesa has no driver for (Intel before 2014, AMD,
-/// NVIDIA), and EGL then quietly draws on the processor. Runs in a child process, because
-/// software EGL would leave tens of MB behind in this one.
-fn hasGpuDriver() bool {
+/// True if ZWeb should draw with the graphics chip. A render node alone isn't enough: the kernel
+/// also makes one for chips that our Mesa has no driver for (AMD, NVIDIA), and EGL then quietly
+/// draws on the processor. Runs in a child process, because software EGL would leave tens of MB
+/// behind in this one, and a driver that crashes must not take ZWeb with it.
+fn useGpu() bool {
+    // the desktop fell back to the processor after its graphics driver kept crashing
+    if (c.g_strcmp0(c.g_getenv("WLR_RENDERER"), "pixman") == 0) return false;
     const pid = std.posix.fork() catch return true;
     if (pid == 0) {
         var n: u32 = 128;
         while (n < 136) : (n += 1) {
             var buf: [32]u8 = undefined;
             const node = std.fmt.bufPrintZ(&buf, "/dev/dri/renderD{d}", .{n}) catch break;
-            const name = eglDriver(node) orelse continue;
-            if (!isSoftwareDriver(name)) std.c._exit(0);
+            if (goodGpu(node)) std.c._exit(0);
         }
         std.c._exit(1);
     }
@@ -1078,7 +1081,7 @@ pub fn main() void {
     var argv: [*c][*c]u8 = @ptrCast(std.os.argv.ptr);
     // Without a working graphics driver, WebKit's DMA-BUF renderer runs on software GL: hundreds
     // of MB extra and twice the processor work on video, so use the plain path.
-    if (!hasGpuDriver()) {
+    if (!useGpu()) {
         _ = c.g_setenv("WEBKIT_DISABLE_DMABUF_RENDERER", "1", 0);
         _ = c.g_setenv("ZWEB_SOFTWARE", "1", 0);
         // GTK would otherwise start software GL for its own window: another 250 MB
