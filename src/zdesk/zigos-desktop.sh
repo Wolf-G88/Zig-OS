@@ -28,12 +28,21 @@ fi
 
 next=$(choice)
 fast=0
+soft=
 while :; do
     echo "$next" >"$run/desktop"
     rm -f "$run/desktop-switch"
     began=$SECONDS
+    # Twice in a row soon after starting: perhaps the graphics driver, so the original draws with
+    # the processor until the next start of the PC. Room does the same by itself.
+    if [ $fast -eq 2 ]; then
+        echo "zigos-desktop: trying without the graphics driver"
+        soft="env WLR_RENDERER=pixman"
+    fi
+    pre=
+    [ "$next" = den-room ] || pre=$soft
     # each desktop gets a session bus of its own, so nothing of the last one lingers on it
-    dbus-run-session -- bash /usr/bin/zdesk-inner "$next"
+    $pre dbus-run-session -- bash /usr/bin/zdesk-inner "$next"
     code=$?
     unset ZDESK_AUTOSTART
     # zdesk's process number: after it ends, a signal to it could hit another program
@@ -56,7 +65,7 @@ while :; do
         next=$(choice)
         fast=0
     else
-        [ $((SECONDS - began)) -lt 30 ] || fast=0
+        [ $((SECONDS - began)) -lt 60 ] || fast=0
         fast=$((fast + 1))
         if [ $fast -ge 5 ]; then
             echo "zigos-desktop: the desktop cannot start; see /var/log/desktop.log"
