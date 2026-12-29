@@ -383,6 +383,17 @@ fn onTabCloseClicked(_: *c.GtkButton, v: *c.WebKitWebView) callconv(.c) void {
     closeTab(v);
 }
 
+fn disableFeature(s: *c.WebKitSettings, id: [*:0]const u8) void {
+    const list = c.webkit_settings_get_all_features() orelse return;
+    defer c.webkit_feature_list_unref(list);
+    var i: c.gsize = 0;
+    while (i < c.webkit_feature_list_get_length(list)) : (i += 1) {
+        const f = c.webkit_feature_list_get(list, i);
+        if (c.g_strcmp0(c.webkit_feature_get_identifier(f), id) == 0)
+            c.webkit_settings_set_feature_enabled(s, f, 0);
+    }
+}
+
 fn newTab(url: ?[:0]const u8, related: ?*c.WebKitWebView, switch_to: bool) *c.WebKitWebView {
     const v: *c.WebKitWebView = if (related) |r|
         as(c.WebKitWebView, c.webkit_web_view_new_with_related_view(r))
@@ -395,8 +406,14 @@ fn newTab(url: ?[:0]const u8, related: ?*c.WebKitWebView, switch_to: bool) *c.We
         c.webkit_settings_set_javascript_can_open_windows_automatically(s, 0);
         c.webkit_settings_set_enable_developer_extras(s, 0);
         c.webkit_settings_set_default_font_family(s, "DejaVu Sans");
-        if (c.g_getenv("ZWEB_SOFTWARE") != null)
+        if (c.g_getenv("ZWEB_SOFTWARE") != null) {
             c.webkit_settings_set_hardware_acceleration_policy(s, c.WEBKIT_HARDWARE_ACCELERATION_POLICY_NEVER);
+            // WebKit 2.52 starts graphics mode for a view transition even when that is off, and
+            // then crashes this process (its AcceleratedBackingStore is null). Pages just skip
+            // the animation when the feature is missing.
+            disableFeature(s, "ViewTransitions");
+            disableFeature(s, "CrossDocumentViewTransitions");
+        }
     }
 
     // tab label: [title  x]
