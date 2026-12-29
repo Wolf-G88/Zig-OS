@@ -472,16 +472,13 @@ pub fn main(args: []const [*:0]const u8) u8 {
             sys.print("  UEFI boot entry Boot{X:0>4} \"Zig OS\" added, first in boot order\n", .{num});
         } else sys.out("  could not add a UEFI boot entry; the fallback loader will be used\n");
     }
-    const fallback = true;
-    if (fallback) {
-        sys.mkdirs(espdir ++ "/EFI/BOOT", 0o755);
-        if (!copyFile(sys.z(&kb, o.kernel), espdir ++ "/EFI/BOOT/BOOTX64.EFI")) {
-            _ = linux.umount2(espdir, 0);
-            return failed("copying the kernel to the EFI partition failed");
-        }
+    sys.mkdirs(espdir ++ "/EFI/BOOT", 0o755);
+    if (!copyFile(sys.z(&kb, o.kernel), espdir ++ "/EFI/BOOT/BOOTX64.EFI")) {
+        _ = linux.umount2(espdir, 0);
+        return failed("copying the kernel to the EFI partition failed");
     }
     if (bios.available()) {
-        sys.out(if (bios.install(espdir, fallback)) "  old-style BIOS start: extlinux installed\n" else "  could not set up old-style BIOS start (UEFI start still works)\n");
+        sys.out(if (bios.install(espdir)) "  old-style BIOS start: extlinux installed\n" else "  could not set up old-style BIOS start (UEFI start still works)\n");
     }
     linux.sync();
     _ = linux.umount2(espdir, 0);

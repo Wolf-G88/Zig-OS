@@ -3,7 +3,7 @@
 # are gone, so this keeps universal 8's kernel, firmware, Firefox and WebKit images and replaces
 # the Zig programs, adds firmware, icons and boot-critical drivers).
 #
-#   remaster.sh UNIVERSAL8.iso OUT.iso
+#   remaster.sh UNIVERSAL8.iso OUT.iso      (a later release ISO works as the first one too)
 #
 # Needs: zig 0.15.2 on PATH, xorriso, squashfs-tools, zstd, cpio, mtools, dosfstools, kmod,
 # isolinux, syslinux-common, libgtk-3-bin (gtk-update-icon-cache), and the -dev packages listed in
@@ -15,8 +15,8 @@ S=$REPO/src
 V=7.0.0-44-generic
 B=${ZIGOS_BUILD_DIR:-$HOME/zigos-remaster}
 DL=$B/dl
-VERSION=${ZIGOS_VERSION:-Universal V1.4}
-TAG=${ZIGOS_TAG:-v1.4}
+VERSION=${ZIGOS_VERSION:-Universal V1.6}
+TAG=${ZIGOS_TAG:-v1.6}
 rm -rf "$B/iso" "$B/initrd" "$B/usr" "$B/fw" "$B/pkg"; mkdir -p "$B" "$DL" "$(dirname "$OUT")"
 
 echo "== unpack $IN"
@@ -35,7 +35,10 @@ echo "== build the Zig programs"
 for p in zterm zedit zupdater; do (cd "$S/$p" && zig build --release=small); done
 (cd "$S/zstore" && zig build --release=safe)
 (cd "$S/zmount" && zig build --release=small)
+(cd "$S/zweb" && sh build.sh)
+(cd "$S/den-task-manager" && zig build --release=small -Dzigos=true)
 (cd "$S/zupdate" && zig build-exe src/main.zig -O ReleaseSmall -target x86_64-linux-musl -femit-bin=../out/zigos-update && rm -f ../out/zigos-update.o)
+(cd "$S/zigos-sound" && zig build-exe main.zig -O ReleaseSmall -target x86_64-linux-musl -femit-bin=../out/zigos-sound && rm -f ../out/zigos-sound.o)
 
 echo "== install them"
 cp "$S/zigbox/zig-out/bin/zigbox" "$R/bin/zigbox"
@@ -44,16 +47,42 @@ for a in grep egrep fgrep head tail cut sort uniq wc tr printf tee ln chmod base
   ln -sfn zigbox "$R/bin/$a"
 done
 cp "$S/out/zdesk" "$US/bin/zdesk"
+# the session: zdesk-session starts zigos-desktop, which runs the chosen desktop through zdesk-inner
+install -m 755 "$S/zdesk/session.sh" "$US/bin/zdesk-session"
+install -m 755 "$S/zdesk/inner.sh" "$US/bin/zdesk-inner"
+install -m 755 "$S/out/zigos-sound" "$US/bin/zigos-sound"
+# and wireplumber lets the first program wait for the speakers (it is there before them)
+grep -q "Zig OS" "$US/share/wireplumber/scripts/policy-node.lua" || patch -s -d "$US" -p1 < "$REPO/build/universal/wireplumber-wait.patch"
+install -m 755 "$S/zdesk/zigos-desktop.sh" "$US/bin/zigos-desktop"
 cp "$S/zfiles/zig-out/bin/zfiles" "$US/bin/zfiles"
 cp "$S/zsettings/zig-out/bin/zsettings" "$US/bin/zsettings"
 cp "$S/zstore/zig-out/bin/zstore" "$US/bin/zstore"
 cp "$S/zmount/zig-out/bin/zmount" "$US/bin/zmount"
 for p in zterm zedit zupdater; do cp "$S/$p/zig-out/bin/$p" "$US/bin/$p"; done
+cp "$S/zweb/out/zweb" "$US/bin/zweb"
+# graphics drivers: Mesa with crocus for the older Intel chips. mesa.sh builds the file once
+# (10 minutes); ZIGOS_MESA names one that is built already.
+MESA=${ZIGOS_MESA:-$DL/zigos-mesa.tar.zst}
+[ -s "$MESA" ] || bash "$REPO/build/universal/scripts/mesa.sh" "$MESA"
+rm -f "$US"/lib/x86_64-linux-gnu/libgallium-*.so
+zstd -dc "$MESA" | tar -C "$US" --strip-components=1 -xf -
 cp "$S/out/zigos-update" "$US/bin/zigos-update"
 cp "$S/zadmin/zig-out/bin/zadmin" "$US/sbin/zadmin"
+# Wolf's own apps, listed under "Your apps" (X-ZigOS-Menu); icons up to 128 px
+D=$S/den-task-manager
+cp "$D/zig-out/bin/den-task-manager" "$US/bin/den-task-manager"
+{ cat "$D/pkg/den-task-manager.desktop"; echo X-ZigOS-Menu=true; } > "$US/share/applications/den-task-manager.desktop"
+for s in 16 22 24 32 48 64 128; do
+  install -D -m 644 "$D/pkg/icons/$s.png" "$US/share/icons/hicolor/${s}x$s/apps/den-task-manager.png"
+done
 install -m 4755 "$S/zadmin/zig-out/bin/zoo" "$US/bin/zoo"
 # USB sticks: load their drivers at start-up (some PCs never ask for them)
-printf 'modprobe usb_storage\nmodprobe uas\nmodprobe udf\nmodprobe isofs\necho 2000 > /sys/module/block/parameters/events_dfl_poll_msecs\n' > "$R/etc/rc.d/06-usb-storage.sh"
+printf 'modprobe usb_storage\nmodprobe uas\necho 2000 > /sys/module/block/parameters/events_dfl_poll_msecs\n' > "$R/etc/rc.d/06-usb-storage.sh"
+# drivers left for when they are needed: disc file systems (the kernel loads them on mounting) and
+# virtualization (see zdesk-session)
+for m in kvm_intel kvm_amd; do
+  grep -qx "blacklist $m" "$R/etc/modprobe.d/zigos.conf" || echo "blacklist $m" >> "$R/etc/modprobe.d/zigos.conf"
+done
 # memory: the Ubuntu kernel holds back far more free memory than a small laptop needs
 cp "$REPO/build/universal/rc.d/02-memory.sh" "$REPO/build/universal/rc.d/20-boot-entry.sh" "$R/etc/rc.d/"
 # App Store apps: which account each runs as (unlisted = the normal account)
@@ -130,6 +159,9 @@ fi
 rm -f "$US/lib/zigos/fbx64.efi" # V1.1-V1.3; zadmin now puts GRUB under that name in EFI/BOOT
 cmp "$P/usr/lib/shim/shimx64.efi.dualsigned" "$US/lib/zigos/shimx64.efi"
 
+echo "== Den Penthouse, Den Text Editor, Den Penthouse Room"
+bash "$REPO/build/universal/scripts/den-apps.sh" "$US" "$R/etc" "$B/den" > "$B/den-apps.log" 2>&1 || { tail -20 "$B/den-apps.log"; exit 1; }
+
 echo "== firmware"
 F=$P/lib/firmware; FW=$US/lib/firmware
 add_fw() { # copy, store uncompressed (squashfs packs it better)
@@ -157,6 +189,12 @@ add_mod() {
 }
 for m in $want; do add_mod "$m"; done
 depmod -b "$R/usr" "$V"
+
+# kernel developers' modules: the kernel's own test programs and its header files. No hardware uses
+# them, and they are over 9 MB (the room the Den apps need under the 500 MiB file limit)
+for m in kernel/kheaders lib/test_bpf; do
+  rm -f "$MU/kernel/$m.ko"; sed -i "\|^kernel/$m\.ko|d" "$MU/modules.dep"
+done
 
 # library list (/etc/ld.so.cache): install scripts look libraries up with `ldconfig -p`
 ln -sf /usr/sbin/ldconfig "$R/sbin/ldconfig"; ln -sf /usr/sbin/ldconfig.real "$R/sbin/ldconfig.real"

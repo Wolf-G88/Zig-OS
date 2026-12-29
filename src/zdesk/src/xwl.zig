@@ -470,6 +470,11 @@ pub fn viewTitle(p: *anyopaque) []const u8 {
     if (v.xs.class) |t| return std.mem.span(t);
     return "Window";
 }
+/// The window's class ("Penthouse"), which names its .desktop file and icon.
+pub fn viewClass(p: *anyopaque) []const u8 {
+    const v: *XView = @ptrCast(@alignCast(p));
+    return if (v.xs.class) |t| std.mem.span(t) else "";
+}
 pub fn isMinimized(p: *anyopaque) bool {
     const v: *XView = @ptrCast(@alignCast(p));
     return v.minimized;

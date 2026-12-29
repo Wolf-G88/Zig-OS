@@ -258,8 +258,9 @@ pub fn addEntryNamed(desc: []const u8, part_num: u32, esp: gpt.Part, loader: []c
     d[i + 3] = 0;
     i += 4;
     std.mem.writeInt(u16, d[4..6], @intCast(i - fp_start), .little);
-    // Optional data: kernel command line in UTF-16 (the Linux EFI stub reads it).
-    i += utf16(d[i..], options);
+    // Optional data: kernel command line in UTF-16 (the Linux EFI stub reads it). Nothing at all
+    // without one, not even an empty string: that is how efibootmgr's entries look (see tidyEntry).
+    if (options.len > 0) i += utf16(d[i..], options);
 
     var nb: [16]u8 = undefined;
     if (!writeVar(std.fmt.bufPrint(&nb, "Boot{X:0>4}", .{num}) catch return null, d[0..i])) return null;
@@ -277,6 +278,22 @@ pub fn addEntryNamed(desc: []const u8, part_num: u32, esp: gpt.Part, loader: []c
     };
     if (!setBootOrder(out[0..m])) return null;
     return num;
+}
+
+/// V1.0 to V1.4 ended the "Zig OS" entry with an empty string (two zero bytes) after its device
+/// path, which no other tool writes. An Acer (Insyde firmware) lists such an entry as "<null string>"
+/// in its setup screen. That these bytes are the reason is likely, not proven. Number and order stay.
+pub fn tidyEntry(num: u16) bool {
+    var nb: [16]u8 = undefined;
+    const name = std.fmt.bufPrint(&nb, "Boot{X:0>4}", .{num}) catch return false;
+    var buf: [4096]u8 = undefined;
+    const d = readVar(name, &buf) orelse return false;
+    if (d.len < 8) return false;
+    var end: usize = 6;
+    while (end + 1 < d.len and (d[end] != 0 or d[end + 1] != 0)) end += 2;
+    end += 2 + @as(usize, std.mem.readInt(u16, d[4..6], .little));
+    if (d.len != end + 2 or d[end] != 0 or d[end + 1] != 0) return false;
+    return writeVar(name, d[0..end]);
 }
 
 fn isOurs(num: u16, esp_guid: gpt.Guid) bool {
@@ -305,25 +322,6 @@ pub fn removeDuplicates(esp_guid: gpt.Guid, keep: u16, log: *const fn ([]const u
 /// Remove entries for our EFI partition that carry another system's name.
 pub fn removeOtherNames(esp_guid: gpt.Guid, keep: u16, log: *const fn ([]const u8) void) void {
     removeOnEsp(esp_guid, keep, .other_names, log);
-}
-
-/// Take numbers without an entry behind them out of the boot order. Acer's setup screen shows
-/// each one as "null string".
-pub fn dropEmptySlots(log: *const fn ([]const u8) void) void {
-    var order: [128]u16 = undefined;
-    const on = bootOrder(&order);
-    var out: [128]u16 = undefined;
-    var m: usize = 0;
-    for (order[0..on]) |x| {
-        var nb: [16]u8 = undefined;
-        var pb: [160]u8 = undefined;
-        const name = std.fmt.bufPrint(&nb, "Boot{X:0>4}", .{x}) catch return;
-        if (!sys.exists(varPath(&pb, name))) continue;
-        out[m] = x;
-        m += 1;
-    }
-    if (m == 0 or m == on) return;
-    if (setBootOrder(out[0..m])) log("  removed empty slots from the boot order\n");
 }
 
 /// Remove every other boot entry that points at OUR EFI partition. Some firmware (Acer/Insyde)
@@ -375,28 +373,6 @@ const other_names = [_][]const u8{ "linpus", "ubuntu", "windows", "android", "fe
 pub fn isOtherSystemsName(desc: []const u8) bool {
     for (other_names) |o| if (std.ascii.indexOfIgnoreCase(desc, o) != null) return true;
     return false;
-}
-
-pub const Wrong = enum {
-    none,
-    /// every wrongly named entry starts EFI/BOOT/grubx64.efi
-    grub_only,
-    loader,
-};
-
-/// Do entries for our EFI partition carry another system's name, and for which file?
-pub fn wrongName(esp_guid: gpt.Guid) Wrong {
-    var nums: [128]u16 = undefined;
-    const n = listEntries(&nums);
-    var r: Wrong = .none;
-    for (nums[0..n]) |num| {
-        const e = parseEntry(num) orelse continue;
-        const g = e.part_guid orelse continue;
-        if (!std.mem.eql(u8, &g, &esp_guid) or !isOtherSystemsName(e.name())) continue;
-        if (!std.ascii.endsWithIgnoreCase(e.path[0..e.path_len], "\\BOOT\\grubx64.efi")) return .loader;
-        r = .grub_only;
-    }
-    return r;
 }
 
 /// The entry this PC was started with.

@@ -7,6 +7,7 @@ pub const c = @cImport({
     @cInclude("libinput.h");
     @cInclude("wlr/render/allocator.h");
     @cInclude("wlr/render/wlr_renderer.h");
+    @cInclude("wlr/render/pixman.h");
     @cInclude("wlr/types/wlr_buffer.h");
     @cInclude("wlr/interfaces/wlr_buffer.h");
     @cInclude("sys/reboot.h");

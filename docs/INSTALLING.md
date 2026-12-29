@@ -46,6 +46,9 @@ drive still starts by itself through its backup boot file, and Zig OS puts the e
 Some Acer laptops used to list that backup under another system's name ("Linpus Lite");
 since V1.4 it has a name Acer's firmware does not label. An update cleans up the old entry.
 
+**Acer laptops** can list the backup as a second, unreadable line in the BIOS. It does no
+harm: the laptop needs that file whenever the BIOS forgets the "Zig OS" entry.
+
 ## When something goes wrong
 
 - **Safe mode:** uses basic graphics and skips add-ons. On a UEFI computer,

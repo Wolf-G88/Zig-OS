@@ -1488,7 +1488,7 @@ pub fn reload() void {
     m.drawWallpaperPublic();
     refresh();
     m.drawStatus();
-    // commands from the Settings app: /run/zigos/zdesk-cmd (wifi | bluetooth | drivers)
+    // commands from the Settings app: /run/zigos/zdesk-cmd (wifi | bluetooth | drivers | quit)
     var b: [64]u8 = undefined;
     const f = std.fs.openFileAbsolute("/run/zigos/zdesk-cmd", .{}) catch return;
     const n = f.readAll(&b) catch 0;
@@ -1499,6 +1499,7 @@ pub fn reload() void {
     if (std.mem.eql(u8, cmd, "bluetooth")) m.runPublic(.bluetooth);
     if (std.mem.eql(u8, cmd, "drivers")) m.runPublic(.drivers);
     if (std.mem.eql(u8, cmd, "resolution")) m.applyResolution();
+    if (std.mem.eql(u8, cmd, "quit")) c.wl_display_terminate(m.S.display); // zigos-desktop --switch
 }
 
 pub fn init() void {

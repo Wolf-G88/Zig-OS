@@ -5,8 +5,8 @@ GitHub **Releases** page: https://github.com/Wolf-G88/Zig-OS/releases
 
 ## Naming
 
-- Tag and title use the simple version name: tag `v1.4`, title
-  `Zig OS Universal V1.4`. (The first release used the date tag `v2026.12.06`.)
+- Tag and title use the simple version name: tag `v1.6`, title
+  `Zig OS Universal V1.6`. (The first release used the date tag `v2026.12.06`.)
 - **The tag must match the one built into the ISO** (`/etc/zigos/release-tag`,
   set with `ZIGOS_TAG` when building; capital or small `v` does not matter).
   If they differ, installed computers would keep offering the same release
@@ -21,7 +21,7 @@ GitHub **Releases** page: https://github.com/Wolf-G88/Zig-OS/releases
 1. Build the ISO (see BUILDING.md) and test it on real hardware from a
    Ventoy stick and a plain USB stick, BIOS and UEFI.
 2. On GitHub: **Releases -> Draft a new release**, type the tag (for example
-   `v1.4`), target `main`, title `Zig OS Universal V1.4`, write what's new in
+   `v1.6`), target `main`, title `Zig OS Universal V1.6`, write what's new in
    plain words, attach the ISO and the `.sha256`, then **Publish**.
 3. The "Release checksums" action runs by itself and checks the `.sha256`.
 

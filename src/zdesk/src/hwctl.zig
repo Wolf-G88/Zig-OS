@@ -45,31 +45,103 @@ fn parseVolume(out: []const u8) void {
 
 const sink = "@DEFAULT_AUDIO_SINK@";
 
-pub fn refreshVolume() void {
-    var b: [128]u8 = undefined;
-    parseVolume(capture("wpctl get-volume " ++ sink ++ " 2>/dev/null", &b));
+// Sound starts when something first needs it (zigos-sound), which takes about a second. Until then
+// the volume commands run in the background, so the desktop doesn't stand still.
+
+var wait_src: ?*c.struct_wl_event_source = null;
+var wait_fd: c_int = -1;
+var wait_done: ?*const fn () void = null;
+var wait_buf: [128]u8 = undefined;
+var wait_len: usize = 0;
+var wait_volume: ?f32 = null; // the slider moved meanwhile
+
+fn soundReady() bool {
+    var b: [200]u8 = undefined;
+    const dir = std.posix.getenv("XDG_RUNTIME_DIR") orelse "/run/user/0";
+    std.fs.accessAbsolute(std.fmt.bufPrint(&b, "{s}/zigos-sound-ready", .{dir}) catch return true, .{}) catch return false;
+    return true;
 }
 
-pub fn stepVolume(up: bool) void {
+/// Runs a volume command and reads the volume it prints. True: done. False: sound is still
+/// starting; `done` is called when the command has run.
+fn volumeCmd(cmd: []const u8, done: ?*const fn () void) bool {
     var b: [128]u8 = undefined;
-    parseVolume(capture(if (up)
+    var cb: [400:0]u8 = undefined;
+    if (soundReady()) {
+        parseVolume(capture(std.fmt.bufPrintZ(&cb, "{s}", .{cmd}) catch return true, &b));
+        return true;
+    }
+    if (done) |d| wait_done = d;
+    if (wait_src != null) return false; // already on its way
+    const full = std.fmt.bufPrintZ(&cb, "zigos-sound wait; {s}", .{cmd}) catch return true;
+    const fds = std.posix.pipe2(.{ .CLOEXEC = true }) catch return true;
+    const pid = c.fork();
+    if (pid == 0) {
+        if (c.fork() != 0) c._exit(0); // init collects it
+        _ = c.dup2(fds[1], 1);
+        const argv = [_:null]?[*:0]const u8{ "/bin/sh", "-c", full.ptr };
+        _ = c.execv("/bin/sh", @ptrCast(&argv));
+        c._exit(127);
+    }
+    std.posix.close(fds[1]);
+    if (pid > 0) _ = std.posix.waitpid(pid, 0);
+    wait_fd = fds[0];
+    wait_len = 0;
+    wait_src = c.wl_event_loop_add_fd(c.wl_display_get_event_loop(m.S.display), wait_fd, c.WL_EVENT_READABLE, onWaited, null);
+    return false;
+}
+
+fn onWaited(fd: c_int, _: u32, _: ?*anyopaque) callconv(.c) c_int {
+    const n = std.posix.read(fd, wait_buf[wait_len..]) catch 0;
+    wait_len += n;
+    if (n > 0 and wait_len < wait_buf.len) return 0;
+    _ = c.wl_event_source_remove(wait_src);
+    wait_src = null;
+    std.posix.close(wait_fd);
+    parseVolume(wait_buf[0..wait_len]);
+    const v = wait_volume;
+    wait_volume = null;
+    if (v) |x| if (soundReady()) setVolume(x);
+    const done = wait_done;
+    wait_done = null;
+    if (done) |d| d();
+    return 0;
+}
+
+pub fn wakeSound() void {
+    if (!soundReady()) refreshVolume(null);
+}
+
+pub fn refreshVolume(done: ?*const fn () void) void {
+    _ = volumeCmd("wpctl get-volume " ++ sink ++ " 2>/dev/null", done);
+}
+
+pub fn stepVolume(up: bool, done: *const fn () void) void {
+    if (volumeCmd(if (up)
         "wpctl set-mute " ++ sink ++ " 0; wpctl set-volume -l 1.0 " ++ sink ++ " 5%+; wpctl get-volume " ++ sink
     else
-        "wpctl set-volume " ++ sink ++ " 5%-; wpctl get-volume " ++ sink, &b));
+        "wpctl set-volume " ++ sink ++ " 5%-; wpctl get-volume " ++ sink, done)) done();
 }
 
-pub fn toggleMute() void {
-    var b: [128]u8 = undefined;
-    parseVolume(capture("wpctl set-mute " ++ sink ++ " toggle; wpctl get-volume " ++ sink, &b));
+pub fn toggleMute(done: *const fn () void) void {
+    if (volumeCmd("wpctl set-mute " ++ sink ++ " toggle; wpctl get-volume " ++ sink, done)) done();
 }
 
+/// Privacy key: waits for the answer even when sound has to start first.
 pub fn toggleMicMute() bool {
     var b: [128]u8 = undefined;
-    const out = capture("wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle; wpctl get-volume @DEFAULT_AUDIO_SOURCE@", &b);
+    const out = capture("zigos-sound wait; wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle; wpctl get-volume @DEFAULT_AUDIO_SOURCE@", &b);
     return std.mem.indexOf(u8, out, "MUTED") != null;
 }
 
 pub fn setVolume(v: f32) void {
+    if (!soundReady()) {
+        wait_volume = v;
+        volume = v;
+        muted = false;
+        refreshVolume(null);
+        return;
+    }
     var cb: [200:0]u8 = undefined;
     var b: [128]u8 = undefined;
     const cmd = std.fmt.bufPrintZ(&cb, "wpctl set-mute " ++ sink ++ " 0; wpctl set-volume -l 1.0 " ++ sink ++ " {d:.2}; wpctl get-volume " ++ sink, .{std.math.clamp(v, 0, 1)}) catch return;

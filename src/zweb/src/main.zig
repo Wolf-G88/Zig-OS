@@ -5,6 +5,7 @@ const std = @import("std");
 const c = @cImport({
     @cInclude("gtk/gtk.h");
     @cInclude("webkit2/webkit2.h");
+    @cInclude("dlfcn.h");
 });
 
 const alloc = std.heap.c_allocator;
@@ -1019,15 +1020,72 @@ fn onEntryFocusIn(e: *c.GtkWidget, _: ?*anyopaque, _: ?*anyopaque) callconv(.c) 
     return 0;
 }
 
+// ---------------------------------------------------------------- graphics check
+const EglDisplay = ?*anyopaque;
+
+fn sym(comptime T: type, lib: ?*anyopaque, name: [*:0]const u8) ?T {
+    return @ptrCast(@alignCast(c.dlsym(lib orelse return null, name) orelse return null));
+}
+
+/// True if EGL starts on this render node with a real driver and a chip that ZWeb can use well.
+fn goodGpu(node: [*:0]const u8) bool {
+    const fd = std.posix.openZ(node, .{ .ACCMODE = .RDWR, .CLOEXEC = true }, 0) catch return false;
+    const gbm = c.dlopen("libgbm.so.1", c.RTLD_NOW);
+    const egl = c.dlopen("libEGL.so.1", c.RTLD_NOW);
+    const createDevice = sym(*const fn (c_int) callconv(.c) ?*anyopaque, gbm, "gbm_create_device") orelse return false;
+    const getDisplay = sym(*const fn (c_uint, ?*anyopaque, ?*const anyopaque) callconv(.c) EglDisplay, egl, "eglGetPlatformDisplay") orelse return false;
+    const initialize = sym(*const fn (EglDisplay, ?*c_int, ?*c_int) callconv(.c) c_uint, egl, "eglInitialize") orelse return false;
+    const getProc = sym(*const fn ([*:0]const u8) callconv(.c) ?*anyopaque, egl, "eglGetProcAddress") orelse return false;
+    const bindApi = sym(*const fn (c_uint) callconv(.c) c_uint, egl, "eglBindAPI") orelse return false;
+    const createContext = sym(*const fn (EglDisplay, ?*anyopaque, ?*anyopaque, [*]const c_int) callconv(.c) ?*anyopaque, egl, "eglCreateContext") orelse return false;
+    const EGL_PLATFORM_GBM = 0x31D7;
+    const EGL_OPENGL_ES_API = 0x30A0;
+    const dev = createDevice(fd) orelse return false;
+    const dpy = getDisplay(EGL_PLATFORM_GBM, dev, null) orelse return false;
+    if (initialize(dpy, null, null) == 0) return false;
+    // Mesa's processor-only drivers are "swrast" and "kms_swrast"; no name = not Mesa, a real one
+    if (getProc("eglGetDisplayDriverName")) |f| {
+        const driverName: *const fn (EglDisplay) callconv(.c) [*c]const u8 = @ptrCast(@alignCast(f));
+        if (std.mem.indexOf(u8, span(driverName(dpy)), "swrast") != null) return false;
+    }
+    // Chips without OpenGL ES 3 (Intel before 2011) can't decode web video either, and ZWeb is
+    // only tested on them in processor mode
+    const es3 = [_]c_int{ 0x3098, 3, 0x3038 }; // EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE
+    return bindApi(EGL_OPENGL_ES_API) != 0 and createContext(dpy, null, null, &es3) != null;
+}
+
+/// True if ZWeb should draw with the graphics chip. A render node alone isn't enough: the kernel
+/// also makes one for chips that our Mesa has no driver for (AMD, NVIDIA), and EGL then quietly
+/// draws on the processor. Runs in a child process, because software EGL would leave tens of MB
+/// behind in this one, and a driver that crashes must not take ZWeb with it.
+fn useGpu() bool {
+    // the desktop fell back to the processor after its graphics driver kept crashing
+    if (c.g_strcmp0(c.g_getenv("WLR_RENDERER"), "pixman") == 0) return false;
+    const pid = std.posix.fork() catch return true;
+    if (pid == 0) {
+        var n: u32 = 128;
+        while (n < 136) : (n += 1) {
+            var buf: [32]u8 = undefined;
+            const node = std.fmt.bufPrintZ(&buf, "/dev/dri/renderD{d}", .{n}) catch break;
+            if (goodGpu(node)) std.c._exit(0);
+        }
+        std.c._exit(1);
+    }
+    const status = std.posix.waitpid(pid, 0).status;
+    return std.posix.W.IFEXITED(status) and std.posix.W.EXITSTATUS(status) == 0;
+}
+
 // ---------------------------------------------------------------- main
 pub fn main() void {
     var argc: c_int = @intCast(std.os.argv.len);
     var argv: [*c][*c]u8 = @ptrCast(std.os.argv.ptr);
-    // No GPU render node (e.g. QEMU without virgl): WebKit's DMA-BUF renderer on
-    // software GL costs ~200 MB extra in the UI process, so use the plain path.
-    if (c.g_file_test("/dev/dri/renderD128", c.G_FILE_TEST_EXISTS) == 0) {
+    // Without a working graphics driver, WebKit's DMA-BUF renderer runs on software GL: hundreds
+    // of MB extra and twice the processor work on video, so use the plain path.
+    if (!useGpu()) {
         _ = c.g_setenv("WEBKIT_DISABLE_DMABUF_RENDERER", "1", 0);
         _ = c.g_setenv("ZWEB_SOFTWARE", "1", 0);
+        // GTK would otherwise start software GL for its own window: another 250 MB
+        _ = c.g_setenv("GDK_GL", "disable", 0);
     }
     c.g_set_prgname("zweb");
     c.g_set_application_name("ZWeb");
@@ -1046,7 +1104,22 @@ pub fn main() void {
         cache_dir.ptr,
         @as(?*anyopaque, null),
     ));
-    ctx = c.webkit_web_context_new_with_website_data_manager(data_mgr);
+    // WebKit's page process only starts freeing old memory at 1 GB (a third of its 3 GB default
+    // limit). Start at 400 MB instead, and look every 10 seconds, not every 30. The harder
+    // cleanup, which also drops compiled scripts, waits until about 1 GB. Nothing is killed.
+    const mem = c.webkit_memory_pressure_settings_new();
+    c.webkit_memory_pressure_settings_set_memory_limit(mem, 1200);
+    c.webkit_memory_pressure_settings_set_strict_threshold(mem, 0.85);
+    c.webkit_memory_pressure_settings_set_poll_interval(mem, 10);
+    ctx = as(c.WebKitWebContext, c.g_object_new(
+        c.webkit_web_context_get_type(),
+        "website-data-manager",
+        data_mgr,
+        "memory-pressure-settings",
+        mem,
+        @as(?*anyopaque, null),
+    ));
+    c.webkit_memory_pressure_settings_free(mem);
     const cookies = path("cookies.sqlite");
     c.webkit_cookie_manager_set_persistent_storage(c.webkit_website_data_manager_get_cookie_manager(data_mgr), cookies.ptr, c.WEBKIT_COOKIE_PERSISTENT_STORAGE_SQLITE);
     c.webkit_web_context_set_cache_model(ctx, c.WEBKIT_CACHE_MODEL_WEB_BROWSER);

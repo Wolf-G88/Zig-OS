@@ -44,6 +44,7 @@ for png in /mnt/project-files/zig-os/art/icons/*.png; do
 done
 cp "$ROOT/zdesk/session.sh" "$R/usr/bin/zdesk-session"
 cp "$ROOT/zdesk/inner.sh" "$R/usr/bin/zdesk-inner"
+install -m 755 "$ROOT/zdesk/zigos-desktop.sh" "$R/usr/bin/zigos-desktop"
 cp "$ROOT/zdesk/50-desktop.sh" "$R/etc/rc.d/50-desktop.sh"
 
 # basic /etc

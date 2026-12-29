@@ -3,6 +3,16 @@
 Zig OS's own code (zigbox, zdesk, zsettings, zadmin, zfiles, zmount, zweb,
 zstore, zigos-drivers and the build scripts) is GPL-3.0, see LICENSE.
 
+`src/den-task-manager` is Wolf's Den Task Manager, under the MIT license in its
+own folder (with the stb headers by Sean Barrett, MIT or public domain).
+
+The image also has Wolf's Den Penthouse, Den Text Editor and Den Penthouse Room,
+MIT, built unchanged from their own repositories (the commits are in
+`build/universal/scripts/den-apps.sh`). Their notices, and those of what they
+build in (stb; wlroots and libdisplay-info in Room), are in the image under
+`/usr/share/doc`. The Wolf Tech and Den names and logos are not MIT and stay
+Wolf's.
+
 A Zig OS image also contains software written by other projects. Each part
 keeps its own license and its own trademarks; Zig OS does not relicense
 them. Most of these come unmodified from Ubuntu 24.04 ("noble") and newer
@@ -17,7 +27,7 @@ attached to that release as `packages.txt`.
 | GRUB 2 (signed EFI binary) | Ubuntu `grub-efi-amd64-signed` | GPL-3.0-or-later |
 | SYSLINUX / ISOLINUX / EXTLINUX | Ubuntu `syslinux`, `isolinux`, `extlinux` | GPL-2.0-or-later |
 | Mozilla Firefox | Mozilla's official Linux release build (via conda-forge), updater and crash reporter removed, settings added through Firefox's own `distribution/` policies | MPL-2.0. "Firefox" and the Firefox logo are trademarks of the Mozilla Foundation |
-| Mesa (OpenGL/Vulkan graphics drivers) | Ubuntu `mesa` packages | MIT and others |
+| Mesa 25.2.8 (OpenGL graphics drivers: iris, crocus, virgl, softpipe) | built by `build/universal/scripts/mesa.sh` from Ubuntu's `mesa` source package, unchanged | MIT and others |
 | wlroots, Wayland, libxkbcommon, pixman, libdrm | Ubuntu | MIT |
 | Xwayland | Ubuntu `xwayland` | MIT/X11 |
 | GTK 3, GLib, Pango, Cairo, GDK-Pixbuf | Ubuntu | LGPL-2.1-or-later (Cairo: LGPL-2.1 / MPL-1.1) |
