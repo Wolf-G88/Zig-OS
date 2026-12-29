@@ -35,12 +35,12 @@ pub fn bootCode(buf: *[440]u8) ?[]const u8 {
 }
 
 /// Copy kernel + initramfs to ESP/zigos and (re)install extlinux. `espdir` is mounted.
-/// `fallback`: also set up EFI/BOOT/BOOTX64.EFI, so the drive starts in a PC that has no
+/// Always sets up EFI/BOOT/BOOTX64.EFI too, so the drive starts in a PC that has no
 /// "Zig OS" entry (moved to another laptop, or after a BIOS reset). `zadmin boot-entry` then
 /// adds the entry. Acer/Insyde firmware lists a GRUB it finds as EFI/BOOT/grubx64.efi as
 /// "Linpus lite" and one in EFI/ubuntu as "ubuntu", so neither place gets one: in EFI/BOOT
 /// GRUB is called fbx64.efi, the other name shim starts there.
-pub fn install(comptime espdir: []const u8, fallback: bool) bool {
+pub fn install(comptime espdir: []const u8) bool {
     if (!available()) return false;
     sys.mkdirs(espdir ++ "/zigos", 0o755);
     sys.mkdirs(espdir ++ "/syslinux", 0o755);
@@ -64,28 +64,19 @@ pub fn install(comptime espdir: []const u8, fallback: bool) bool {
     sys.mkdirs(espdir ++ "/EFI/ubuntu", 0o755);
     inline for (.{ "grubx64.efi", "mmx64.efi", "shimx64.efi", "fbx64.efi", "BOOTX64.CSV" }) |f| _ = std.os.linux.unlink(espdir ++ "/EFI/ubuntu/" ++ f);
     if (!writeText(espdir ++ "/EFI/ubuntu/grub.cfg", gcfg)) return false;
-    if (fallback) {
-        sys.mkdirs(espdir ++ "/EFI/BOOT", 0o755);
-        if (!inst.copyFile(sdboot, espdir ++ "/EFI/BOOT/BOOTX64.NEW")) return false;
-        _ = std.os.linux.rename(espdir ++ "/EFI/BOOT/BOOTX64.NEW", espdir ++ "/EFI/BOOT/BOOTX64.EFI");
-        // GRUB must be complete under its new name before the old copy goes
-        if (!inst.copyFile(grub_efi, espdir ++ "/EFI/BOOT/FBX64.NEW")) return false;
-        std.os.linux.sync();
-        if (!sys.ok(std.os.linux.rename(espdir ++ "/EFI/BOOT/FBX64.NEW", espdir ++ "/EFI/BOOT/fbx64.efi"))) return false;
-        std.os.linux.sync();
-        _ = std.os.linux.unlink(espdir ++ "/EFI/BOOT/grubx64.efi");
-        _ = inst.copyFile(mm_efi, espdir ++ "/EFI/BOOT/mmx64.efi");
-        if (!writeText(espdir ++ "/EFI/BOOT/grub.cfg", gcfg)) return false;
-    }
+    sys.mkdirs(espdir ++ "/EFI/BOOT", 0o755);
+    if (!inst.copyFile(sdboot, espdir ++ "/EFI/BOOT/BOOTX64.NEW")) return false;
+    _ = std.os.linux.rename(espdir ++ "/EFI/BOOT/BOOTX64.NEW", espdir ++ "/EFI/BOOT/BOOTX64.EFI");
+    // GRUB must be complete under its new name before the old copy goes
+    if (!inst.copyFile(grub_efi, espdir ++ "/EFI/BOOT/FBX64.NEW")) return false;
+    std.os.linux.sync();
+    if (!sys.ok(std.os.linux.rename(espdir ++ "/EFI/BOOT/FBX64.NEW", espdir ++ "/EFI/BOOT/fbx64.efi"))) return false;
+    std.os.linux.sync();
+    _ = std.os.linux.unlink(espdir ++ "/EFI/BOOT/grubx64.efi");
+    _ = inst.copyFile(mm_efi, espdir ++ "/EFI/BOOT/mmx64.efi");
+    if (!writeText(espdir ++ "/EFI/BOOT/grub.cfg", gcfg)) return false;
     _ = std.os.linux.unlink(espdir ++ "/EFI/ZIGOS/BOOTX64.CSV"); // only shim's own fbx64 used it
     return sys.run(&.{ "/usr/bin/extlinux", "--install", espdir ++ "/syslinux" }, true) == 0;
-}
-
-/// Delete the EFI/BOOT fallback loader (ours: shim, GRUB, MokManager). BOOTX64.EFI goes first:
-/// without it the firmware ignores the rest.
-pub fn removeFallback(comptime espdir: []const u8) void {
-    inline for (.{ "BOOTX64.EFI", "BOOTX64.NEW", "grubx64.efi", "mmx64.efi", "fbx64.efi", "FBX64.NEW", "grub.cfg" }) |f| _ = std.os.linux.unlink(espdir ++ "/EFI/BOOT/" ++ f);
-    _ = std.os.linux.rmdir(espdir ++ "/EFI/BOOT");
 }
 
 fn writeText(comptime path: [:0]const u8, text: []const u8) bool {
