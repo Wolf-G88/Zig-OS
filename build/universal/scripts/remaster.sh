@@ -60,6 +60,12 @@ cp "$S/zstore/zig-out/bin/zstore" "$US/bin/zstore"
 cp "$S/zmount/zig-out/bin/zmount" "$US/bin/zmount"
 for p in zterm zedit zupdater; do cp "$S/$p/zig-out/bin/$p" "$US/bin/$p"; done
 cp "$S/zweb/out/zweb" "$US/bin/zweb"
+# graphics drivers: Mesa with crocus for the older Intel chips. mesa.sh builds the file once
+# (10 minutes); ZIGOS_MESA names one that is built already.
+MESA=${ZIGOS_MESA:-$DL/zigos-mesa.tar.zst}
+[ -s "$MESA" ] || bash "$REPO/build/universal/scripts/mesa.sh" "$MESA"
+rm -f "$US"/lib/x86_64-linux-gnu/libgallium-*.so
+zstd -dc "$MESA" | tar -C "$US" --strip-components=1 -xf -
 cp "$S/out/zigos-update" "$US/bin/zigos-update"
 cp "$S/zadmin/zig-out/bin/zadmin" "$US/sbin/zadmin"
 # Wolf's own apps, listed under "Your apps" (X-ZigOS-Menu); icons up to 128 px
