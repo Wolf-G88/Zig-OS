@@ -24,6 +24,7 @@ Ubuntu Linux kernel. The ISO is built on an Ubuntu 24.04 x86-64 machine.
 | `src/zigos-drivers` | finds hardware that needs firmware and downloads it (Drivers panel helper) |
 | `src/den-task-manager` | Den Task Manager, Wolf's own app (MIT, version 0.1.2 from its own repository). `-Dzigos=true` leaves out the Maximize button and opens folders in Files |
 | `src/zdesk/zigos-desktop.sh` | runs the desktop chosen in Settings > Personalize: zdesk (default) or Den Penthouse Room, and goes back to zdesk when Room is logged out of or fails |
+| `src/zigos-sound` | sound service: starts PipeWire, WirePlumber and pipewire-pulse when a program first needs sound or a microphone, or when a Bluetooth device is paired. `build/universal/wireplumber-wait.patch` makes WirePlumber let that first program wait for the speakers |
 | `build/universal/scripts/den-apps.sh` | builds Den Penthouse, Den Text Editor and Den Penthouse Room from their own repositories (fixed commits) and adds them to the image |
 | `src/zfiles`, `src/zmount` | file manager and drive mounting helper |
 | `src/zweb` | small WebKitGTK browser |
@@ -54,6 +55,7 @@ cd src/zsettings && zig build --release=safe
 cd src/zcamera   && zig build --release=safe
 cd src/zterm && zig build --release=small   # also zedit, zupdater
 cd build/universal/tools && zig build --release=safe   # zbuild (build machine only)
+cd src/zigos-sound && zig build-exe main.zig -O ReleaseSmall -target x86_64-linux-musl -femit-bin=zigos-sound
 cd src/zupdate   && zig build-exe src/main.zig -O ReleaseSmall -target x86_64-linux-musl -femit-bin=zigos-update
 ```
 
