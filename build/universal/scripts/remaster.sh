@@ -15,8 +15,8 @@ S=$REPO/src
 V=7.0.0-44-generic
 B=${ZIGOS_BUILD_DIR:-$HOME/zigos-remaster}
 DL=$B/dl
-VERSION=${ZIGOS_VERSION:-Universal V1.5}
-TAG=${ZIGOS_TAG:-v1.5}
+VERSION=${ZIGOS_VERSION:-Universal V1.6}
+TAG=${ZIGOS_TAG:-v1.6}
 rm -rf "$B/iso" "$B/initrd" "$B/usr" "$B/fw" "$B/pkg"; mkdir -p "$B" "$DL" "$(dirname "$OUT")"
 
 echo "== unpack $IN"
