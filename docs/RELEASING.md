@@ -5,7 +5,7 @@ GitHub **Releases** page: https://github.com/Wolf-G88/Zig-OS/releases
 
 ## Naming
 
-- Tag and title use the simple version name: tag `v1.4`, title
+- Tag and title use the simple version name: tag `v1.5`, title
   `Zig OS Universal V1.5`. (The first release used the date tag `v2026.12.06`.)
 - **The tag must match the one built into the ISO** (`/etc/zigos/release-tag`,
   set with `ZIGOS_TAG` when building; capital or small `v` does not matter).
