@@ -421,14 +421,9 @@ pub fn main(kernel: []const u8) u8 {
             // too); drop extra entries the firmware made for our own EFI partition.
             const bios = @import("bios.zig");
             const efi = @import("efi.zig");
-            const bootentry = @import("bootentry.zig");
             var zig_entry: ?u16 = null;
-            var fallback = true;
             if (bios.available() and efi.available() and efi.mountVars()) {
                 zig_entry = efi.findZigEntry(esp.guid);
-                // zadmin boot-entry took the backup loader away on this PC: don't bring it back
-                if (zig_entry != null and bootentry.mayHideFallback(f.disk.n()))
-                    fallback = sys.exists(espdir ++ "/EFI/BOOT/BOOTX64.EFI");
                 // a BIOS reset can wipe the entry
                 if (zig_entry == null and ok_k) {
                     zig_entry = efi.addEntry(esp.num, esp, inst.loader_path, "");
@@ -440,7 +435,7 @@ pub fn main(kernel: []const u8) u8 {
                 if (inst.copyFile(kz, espdir ++ "/EFI/BOOT/BOOTX64.NEW"))
                     _ = linux.rename(espdir ++ "/EFI/BOOT/BOOTX64.NEW", espdir ++ "/EFI/BOOT/BOOTX64.EFI");
             }
-            if (ok_k and bios.available() and !bios.install(espdir, fallback)) sys.out("  the start files could not all be updated\n");
+            if (ok_k and bios.available() and !bios.install(espdir)) sys.out("  the start files could not all be updated\n");
             if (ok_k) if (zig_entry) |num| {
                 _ = efi.tidyEntry(num);
                 efi.removeOthersOnEsp(esp.guid, num, &logOut);

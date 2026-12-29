@@ -85,8 +85,6 @@ pub const Entry = struct {
     part_guid: ?gpt.Guid,
     path: [96]u8 = undefined, // the loader file, "\\EFI\\BOOT\\BOOTX64.EFI"
     path_len: usize = 0,
-    /// ends in "RC": Insyde firmware (Acer) marks the entries it makes by itself that way
-    firmware_made: bool = false,
 
     pub fn name(e: *const Entry) []const u8 {
         return e.desc[0..e.desc_len];
@@ -115,7 +113,6 @@ fn parseEntry(num: u16) ?Entry {
         }
     }
     const end = @min(d.len, i + fpl);
-    e.firmware_made = std.mem.eql(u8, d[end..], "RC");
     while (i + 4 <= end) {
         const t = d[i];
         const st = d[i + 1];
@@ -376,40 +373,6 @@ const other_names = [_][]const u8{ "linpus", "ubuntu", "windows", "android", "fe
 pub fn isOtherSystemsName(desc: []const u8) bool {
     for (other_names) |o| if (std.ascii.indexOfIgnoreCase(desc, o) != null) return true;
     return false;
-}
-
-/// Did the firmware make its own entry for our EFI partition?
-pub fn firmwareEntry(esp_guid: gpt.Guid) bool {
-    var nums: [128]u16 = undefined;
-    const n = listEntries(&nums);
-    for (nums[0..n]) |num| {
-        const e = parseEntry(num) orelse continue;
-        const g = e.part_guid orelse continue;
-        if (e.firmware_made and std.mem.eql(u8, &g, &esp_guid)) return true;
-    }
-    return false;
-}
-
-pub const Wrong = enum {
-    none,
-    /// every wrongly named entry starts EFI/BOOT/grubx64.efi
-    grub_only,
-    loader,
-};
-
-/// Do entries for our EFI partition carry another system's name, and for which file?
-pub fn wrongName(esp_guid: gpt.Guid) Wrong {
-    var nums: [128]u16 = undefined;
-    const n = listEntries(&nums);
-    var r: Wrong = .none;
-    for (nums[0..n]) |num| {
-        const e = parseEntry(num) orelse continue;
-        const g = e.part_guid orelse continue;
-        if (!std.mem.eql(u8, &g, &esp_guid) or !isOtherSystemsName(e.name())) continue;
-        if (!std.ascii.endsWithIgnoreCase(e.path[0..e.path_len], "\\BOOT\\grubx64.efi")) return .loader;
-        r = .grub_only;
-    }
-    return r;
 }
 
 /// The entry this PC was started with.
